@@ -1,0 +1,27 @@
+title = "Fix the limited asynchronous job pool"
+kind = "fix"
+difficulty = "hard"
+objective = "Make the asynchronous job pool release places after failures and cancellations and keep results in job order"
+specification = """
+Fix `JobPool` in `jobpool/__init__.py`. It runs asynchronous jobs while limiting how many run at once.
+
+- `JobPool(limit: int)` keeps the given limit. If `limit` is less than 1 it raises `ValueError`.
+- `await pool.run(job)` takes a zero-argument callable that returns an awaitable. It waits for a free place, runs the
+  job, and returns its result. At most `limit` jobs run at the same time across all calls on the same pool.
+- If a job raises an exception, `run` lets that exception propagate and gives the place back.
+- If the task awaiting `run` is cancelled, `CancelledError` propagates and the place is given back. The same is true
+  when the cancellation comes from `asyncio.timeout`.
+- `await pool.run_all(jobs)` takes a sequence of such callables, runs every job through the pool, and returns their
+  results in the same order as `jobs`.
+- If one or more jobs in `run_all` raise an exception, all jobs are still allowed to finish, and then `run_all` raises
+  the exception of the first failing job in the order of `jobs`.
+- If the task awaiting `run_all` is cancelled, all its jobs are cancelled, their places are given back, and
+  `CancelledError` propagates.
+- `run_all` with no jobs returns an empty list.
+
+For example, with `limit=2`, three jobs that return after 0.03, 0.01 and 0.02 seconds with values `"a"`, `"b"` and
+`"c"` still give `["a", "b", "c"]` from `run_all`. A job that raises `ValueError` must not stop later calls to `run`
+or `run_all` from completing.
+"""
+paths = ["jobpool/**", "tests/**"]
+check = "python -m pytest -q"

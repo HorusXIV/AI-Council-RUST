@@ -1,0 +1,6 @@
+role = "junior_explorer"
+provider = "planet-express"
+model = "dsv41-flash"
+elastic = true
+responsibilities = "Explore code and answer questions about it, always with file and line."
+tools = ["read", "shell"]

@@ -1,0 +1,33 @@
+title = "Fix working day arithmetic"
+kind = "fix"
+difficulty = "medium"
+objective = "Fix adding and counting working days around weekends, negative counts and holidays"
+specification = """
+`workdays/__init__.py` has helpers for working days with holidays. A working day is Monday to Friday and not in
+`holidays`. A holiday that falls on Saturday or Sunday has no further effect, because that day is already not a working
+day.
+
+- `is_working_day(day, holidays=None)` returns `True` only for a working day. `holidays` is a set of `date` objects or
+  `None` for no holidays.
+- `add_working_days(start, days, holidays=None)` returns a `date`:
+  - `days == 0` returns `start` unchanged, even if `start` is a weekend or a holiday.
+  - For `days > 0`, it counts `days` working days strictly after `start`; `start` itself is never counted. The returned
+    date is the last counted working day.
+  - For `days < 0`, it counts `abs(days)` working days strictly before `start`; `start` itself is never counted. The
+    returned date is the last counted working day.
+  - Examples: from Friday 2024-01-05, `1` gives Monday 2024-01-08. From Saturday 2024-01-06, `1` gives Monday
+    2024-01-08 and `2` gives Tuesday 2024-01-09. From Sunday 2024-01-07, `-1` gives Friday 2024-01-05. From Monday
+    2024-01-08, `-1` gives Friday 2024-01-05 and `-5` gives Monday 2024-01-01. With holiday Saturday 2024-01-13, from
+    Friday 2024-01-12, `1` still gives Monday 2024-01-15. With holiday Monday 2024-01-08, from Friday 2024-01-05, `1`
+    gives Tuesday 2024-01-09.
+- `count_working_days(start, end, holidays=None)` counts working days in the half-open interval from `start` to `end`:
+  `start` is included and `end` is excluded. If `end < start`, it returns the negative of the count for the interval
+  from `end` to `start`. When `start == end`, it returns `0`.
+  - Examples: from Monday 2024-01-08 to Monday 2024-01-15 gives `5`. From Saturday 2024-01-06 to Monday 2024-01-08
+    gives `0`. From Saturday 2024-01-06 to Tuesday 2024-01-09 gives `1`. From Monday 2024-01-15 to Monday 2024-01-08
+    gives `-5`. With holiday Wednesday 2024-01-10, Monday 2024-01-08 to Monday 2024-01-15 gives `4`. With holiday
+    Saturday 2024-01-13, the same range still gives `5`. A holiday on `end` or outside the interval does not change the
+    count.
+"""
+paths = ["workdays/**", "tests/**"]
+check = "python -m pytest -q"

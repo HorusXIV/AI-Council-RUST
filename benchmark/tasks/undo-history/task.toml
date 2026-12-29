@@ -1,0 +1,41 @@
+title = "Add undo and redo to a text buffer"
+kind = "feature"
+difficulty = "medium"
+objective = "Add undo, redo, change groups and a limited history to the text buffer"
+specification = """
+Add undo and redo to `TextBuffer` in `textbuf/__init__.py`.
+
+`TextBuffer(text: str = "", max_history: int = 100)` gains an optional `max_history` argument. It must be at least 1;
+a smaller value raises `ValueError`. `text` still starts the buffer's content. The existing `text` property,
+`insert(position, text)` and `delete(start, end)` keep their current behaviour: positions are 0-based, an out-of-range
+position or range raises `IndexError`, `insert` returns `None`, and `delete` returns the removed text.
+
+History:
+
+- Add `undo() -> bool` and `redo() -> bool`. `undo()` restores the content before the most recent change and returns
+  `True`; if there is nothing to undo it returns `False` and changes nothing. `redo()` reapplies the most recently
+  undone change and returns `True`; if there is nothing to redo it returns `False` and changes nothing.
+- A successful change is an `insert` or `delete` that actually changes the text. It adds one step to the undo history,
+  in the order it happened.
+- Any new change after an `undo` clears the redo history.
+- Consecutive single-character insertions form one step. More exactly: when `insert(position, text)` inserts exactly
+  one character, and the immediately preceding change was a single-character insert that ended at `position` (the new
+  character goes directly after it) and no other operation happened since, the two are merged into the same undo step.
+  Typing `"a"`, `"b"`, `"c"` at positions 0, 1, 2 can be undone in one `undo()` and redone in one `redo()`. A
+  multi-character `insert`, a `delete`, an `undo`, a `redo` or a group ends a typing run.
+- `with buffer.group():` groups changes made inside the block into one undo step. If the block raises an exception, all
+  changes made inside it are reverted to the content before the block, no undo step is added, the redo history is left
+  as it was, and the exception propagates. If the block finishes normally and changed the text, the whole group is one
+  undo step and clears redo; if it did not change the text, it adds no step and does not clear redo. Groups may be
+  nested; only the outermost group adds a step.
+- History keeps at most `max_history` undo steps. When a new step would make the list longer, the oldest undo step is
+  dropped.
+- Calls that do not change the text (inserting `""`, deleting an empty range, or a call that raises) add no step, do
+  not clear redo and do not end a typing run.
+
+For example, with `max_history=2`, three separate multi-character changes can only be undone twice; the first change
+falls out of the history. A failed group leaves the text exactly as it was before the `with` block, and the next `undo`
+still belongs to the change before the group.
+"""
+paths = ["textbuf/**", "tests/**"]
+check = "python -m pytest -q"

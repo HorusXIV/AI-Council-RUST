@@ -1,0 +1,6 @@
+role = "junior_debugger"
+provider = "planet-express"
+model = "dsv41-flash"
+can_write = true
+responsibilities = "Find the cause of failures by reproducing them, then fix the cause and not the symptom."
+tools = ["read", "edit", "shell"]

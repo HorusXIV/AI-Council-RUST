@@ -1,0 +1,50 @@
+title = "Diff and patch JSON values"
+kind = "feature"
+difficulty = "medium"
+objective = "Add functions that compare two JSON values into a list of path changes and apply such a list again"
+specification = """
+Add `diff(left, right) -> list[dict]` and `apply(value, changes) -> value` to
+`json_diff/__init__.py`.
+
+`diff` compares two JSON values (`None`, booleans, numbers, strings, lists and
+dicts) and returns a list of changes. Each change is a dict with `"op"`, `"path"`
+and, for `"add"` and `"replace"`, `"value"`. A path is a JSON Pointer: `""` for the
+whole value, otherwise `/` followed by each key or list index, with `~` written as
+`~0` and `/` written as `~1` inside a key (in that order). For example the key
+`"a/b"` becomes the path `"/a~1b"`.
+
+- Two values are equal when they have the same JSON type and value. A boolean is
+  never equal to a number, so `True` and `1` differ. Numbers compare by value, so
+  `1` and `1.0` are equal. A missing dict key is not the same as a key whose value is
+  `None`.
+- A change at the whole value is `{"op": "replace", "path": "", "value": right}`.
+- Two dicts are compared key by key over all keys of both, in sorted order of the
+  key text. A key only in `left` gives `remove` at the key path. A key only in
+  `right` gives `add` at the key path with the value from `right`. A key in both
+  recurses if both values are dicts or both are lists, and otherwise gives `replace`
+  at the key path when the values differ.
+- Two lists are compared by index from 0 up to the shorter length, with the same
+  recursion as for dict keys. If `right` is longer, the extra indices of `right`
+  are added with `add` from the shorter length upwards. If `left` is longer, the
+  extra indices of `left` are removed with `remove` from the highest index down to
+  the new length. For example `diff([1, 2, 3], [1])` returns
+  `[{"op": "remove", "path": "/2"}, {"op": "remove", "path": "/1"}]` and
+  `diff([1], [1, 2])` returns `[{"op": "add", "path": "/1", "value": 2}]`.
+- Values of different types (for example a dict and a list) give one `replace`.
+- Equal values give `[]`. Values stored in changes are copies.
+- `apply(value, changes)` returns a new value with the changes applied in order. It
+  does not change `value` or `changes`, and changing the returned value does not
+  change either of them.
+  - `replace` replaces the value at an existing path, or the whole value for `""`.
+  - `add` sets a dict key (replacing it if it exists) on a dict, or inserts at a
+    list index from 0 to the list length inclusive. It cannot add at `""`.
+  - `remove` deletes an existing dict key or removes the list element at an index
+    from 0 to length - 1. It cannot remove at `""`.
+  - A list index is a decimal number without a leading zero (except `0`).
+  - An unknown operation, a malformed path, a missing target or an index out of
+    range raises `ValueError`.
+
+The pointer helpers in `json_diff/pointer.py` stay as they are.
+"""
+paths = ["json_diff/**", "tests/**"]
+check = "python -m pytest -q"

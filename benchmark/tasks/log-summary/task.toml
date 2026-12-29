@@ -1,0 +1,56 @@
+title = "Summarise a log file"
+kind = "feature"
+difficulty = "easy"
+objective = "Add a command line tool that counts ERROR lines per hour and per component from a log file"
+specification = """
+Add `Summary`, `summarize_file(path) -> Summary` to `logsummary` (exported from `logsummary/__init__.py`) and a
+command line tool `python -m logsummary [--json] FILE`.
+
+Log format, one entry per line:
+`<timestamp> <level> <component> <message>`
+
+- Fields are separated by one or more spaces. The message is the rest of the line and must be present and non-empty.
+- The timestamp is exactly `YYYY-MM-DDTHH:MM:SS` and must be a valid date and time, for example `2024-05-01T12:34:56`.
+- The level is one of `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` in upper case.
+- The component is a non-empty token made of letters, digits, `_`, `-` and `.`.
+- The existing `parse_line` function defines the same format.
+
+Counting:
+- Only lines with level `ERROR` are counted. Other valid levels are valid but count nowhere and are not malformed.
+- A line that does not fit the format (including an empty line) increases `malformed` by one and is not lost or silently
+  dropped. The last line of the file counts even if it has no newline.
+- `Summary` has the attributes `errors_by_hour` (a `dict[str, int]` keyed by `YYYY-MM-DDTHH`), `errors_by_component`
+  (a `dict[str, int]` keyed by component) and `malformed` (an `int`). Only hours and components with at least one error
+  appear as keys.
+- `summarize_file(path)` reads the file line by line and must not read the whole file into memory at once. If the file
+  does not exist it raises `FileNotFoundError`.
+
+Command line tool:
+- `python -m logsummary FILE` prints the table and exits with code 0.
+- `python -m logsummary --json FILE` prints one JSON object with the keys `errors_by_hour`, `errors_by_component` and
+  `malformed` and exits with code 0.
+- If the file is missing, print `error: file not found: <path>` to stderr, print nothing to stdout and exit with code 2.
+
+For the file:
+```
+2024-05-01T12:34:56 ERROR db connection lost
+2024-05-01T12:59:59 ERROR api request failed
+2024-05-01T13:00:00 INFO api started
+not a log line
+```
+the table output is:
+```
+hours:
+  2024-05-01T12 2
+components:
+  api 1
+  db 1
+malformed: 1
+```
+The hours and components are sorted by key in ascending order, each on a line with two leading spaces and a single
+space before the count. The `hours:` and `components:` lines are always printed, even when there are no entries, and
+the last line is always `malformed: <count>`. The JSON output for the same file is
+`{"errors_by_hour": {"2024-05-01T12": 2}, "errors_by_component": {"api": 1, "db": 1}, "malformed": 1}`.
+"""
+paths = ["logsummary/**", "tests/**"]
+check = "python -m pytest -q"

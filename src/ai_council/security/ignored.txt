@@ -1,0 +1,15 @@
+# Caches and installed packages. They are never part of a change, whatever the .gitignore of a project says. If some are
+# already in a repository, they stay there as they are. One pattern per line, for any folder; with / at the end a folder.
+# Secrets are not listed here: an agent that writes one is told so (see protected.py).
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.cache/
+dist-newstyle/
+.stack-work/
+.coverage
+node_modules/
+.DS_Store

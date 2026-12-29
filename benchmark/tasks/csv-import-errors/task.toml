@@ -1,0 +1,42 @@
+title = "Report every CSV import error"
+kind = "fix"
+difficulty = "medium"
+objective = "Import all valid people from CSV text and report every invalid row with its line number"
+specification = """
+Change `import_people(text: str) -> ImportResult` in `people/importer.py`. Keep `Person`, `RowError`, `ImportResult`
+and the names exported by `people/__init__.py`.
+
+The text is CSV with a header line, followed by one person per record with the columns `name`, `email`, `age`.
+
+- Strip leading and trailing whitespace from every field.
+- A `name` is valid if it is not empty.
+- An `email` is valid if it contains exactly one `@`, has something before and after the `@`, and contains no spaces.
+- An `age` is valid if it is a whole number from 0 to 150 inclusive.
+- Import every valid row, in order, into `ImportResult.people`.
+- Report every invalid row, in order, as a `RowError`. A row that does not have exactly three columns is an error whose
+  `reason` contains `columns`. Otherwise the error is for the first invalid field in the order name, email, age, and
+  its `reason` contains that field name.
+- Skip empty lines and lines containing only whitespace; they are not errors.
+- Ignore a UTF-8 byte order mark at the start of the text.
+- `RowError.line` is the 1-based line number in the original text where the record starts. The header is line 1. A
+  quoted field may contain line breaks; these change the line numbers of later records, not the line number of the
+  record itself.
+- An empty text or a text with only a header gives an empty result.
+
+For example, this text:
+
+```
+name,email,age
+Ada,ada@example.com,36
+
+"Grace
+Hopper",grace@example.com,85
+Bad Row,bad-email,20
+Alan,alan@example.com,ten
+```
+
+has two people, Ada (line 2) and Grace with a newline in her name (the record starts on line 4). It has two errors:
+line 6 because the email is invalid, and line 7 because the age is invalid. The empty line is line 3.
+"""
+paths = ["people/**", "tests/**"]
+check = "python -m pytest -q"
