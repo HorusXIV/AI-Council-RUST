@@ -94,13 +94,42 @@ fn python_float(value: f64) -> String {
         };
     }
     let sign = if value.is_sign_negative() { "-" } else { "" };
-    let scientific = format!("{:e}", value.abs());
-    let (mantissa, exponent) = scientific.split_once('e').expect("Rust writes an exponent");
-    let exponent: i32 = exponent.parse().expect("Rust writes a decimal exponent");
-    let digits: String = mantissa.chars().filter(|ch| *ch != '.').collect();
+    if value == 0.0 {
+        return format!("{sign}0.0");
+    }
+    // serde_json's float formatter uses the shortest round-trip digits with
+    // Python's tie-breaking, unlike Rust's `{:e}`.
+    let shortest = serde_json::Number::from_f64(value.abs())
+        .expect("finite")
+        .to_string();
+    let (mantissa, exponent_part) = match shortest.find(['e', 'E']) {
+        Some(index) => (&shortest[..index], &shortest[index + 1..]),
+        None => (shortest.as_str(), "0"),
+    };
+    let exponent_part: i32 = exponent_part.parse().expect("decimal exponent");
+    let dot = mantissa.find('.').unwrap_or(mantissa.len());
+    let fractional = if dot < mantissa.len() {
+        mantissa.len() - dot - 1
+    } else {
+        0
+    };
+    let raw: String = mantissa.chars().filter(|ch| *ch != '.').collect();
+    let leading = raw
+        .bytes()
+        .position(|byte| byte != b'0')
+        .expect("nonzero float");
+    let significant = &raw[leading..];
+    let trailing = significant
+        .bytes()
+        .rev()
+        .take_while(|byte| *byte == b'0')
+        .count();
+    let digits = &significant[..significant.len() - trailing];
+    let before_dot = raw.len() - fractional;
+    let exponent = (before_dot as i32 - 1 - leading as i32) + exponent_part;
     let body = if exponent < -4 || exponent >= 16 {
         let fraction = if digits.len() == 1 {
-            digits.clone()
+            digits.to_string()
         } else {
             format!("{}.{}", &digits[..1], &digits[1..])
         };

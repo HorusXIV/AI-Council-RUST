@@ -65,6 +65,8 @@ fn json_dumps_formats_floats_like_python() {
         (123.456, "123.456"),
         (1e21, "1e+21"),
         (9007199254740992.0, "9007199254740992.0"),
+        (834371945472649.2, "834371945472649.2"),
+        (834371945472649.3, "834371945472649.2"),
     ];
     for (input, expected) in cases {
         assert_eq!(json_dumps(&json!(input)), *expected, "input {input:?}");
