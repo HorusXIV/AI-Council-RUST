@@ -1,0 +1,2404 @@
+{
+  "matches": [
+    {
+      "path": "a/b",
+      "patterns": [
+        "**"
+      ],
+      "result": "**"
+    },
+    {
+      "path": ".env",
+      "patterns": [
+        "**"
+      ],
+      "result": "**"
+    },
+    {
+      "path": "src/a.py",
+      "patterns": [
+        "**"
+      ],
+      "result": "**"
+    },
+    {
+      "path": "Src/App/a.py",
+      "patterns": [
+        "**"
+      ],
+      "result": "**"
+    },
+    {
+      "path": "AGENTS.md",
+      "patterns": [
+        "**"
+      ],
+      "result": "**"
+    },
+    {
+      "path": "x/agents.md",
+      "patterns": [
+        "**"
+      ],
+      "result": "**"
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "patterns": [
+        "**"
+      ],
+      "result": "**"
+    },
+    {
+      "path": "a/.git/config",
+      "patterns": [
+        "**"
+      ],
+      "result": "**"
+    },
+    {
+      "path": "a/b",
+      "patterns": [
+        "*"
+      ],
+      "result": null
+    },
+    {
+      "path": ".env",
+      "patterns": [
+        "*"
+      ],
+      "result": "*"
+    },
+    {
+      "path": "src/a.py",
+      "patterns": [
+        "*"
+      ],
+      "result": null
+    },
+    {
+      "path": "Src/App/a.py",
+      "patterns": [
+        "*"
+      ],
+      "result": null
+    },
+    {
+      "path": "AGENTS.md",
+      "patterns": [
+        "*"
+      ],
+      "result": "*"
+    },
+    {
+      "path": "x/agents.md",
+      "patterns": [
+        "*"
+      ],
+      "result": null
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "patterns": [
+        "*"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/.git/config",
+      "patterns": [
+        "*"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/b",
+      "patterns": [
+        "**/*"
+      ],
+      "result": "**/*"
+    },
+    {
+      "path": ".env",
+      "patterns": [
+        "**/*"
+      ],
+      "result": "**/*"
+    },
+    {
+      "path": "src/a.py",
+      "patterns": [
+        "**/*"
+      ],
+      "result": "**/*"
+    },
+    {
+      "path": "Src/App/a.py",
+      "patterns": [
+        "**/*"
+      ],
+      "result": "**/*"
+    },
+    {
+      "path": "AGENTS.md",
+      "patterns": [
+        "**/*"
+      ],
+      "result": "**/*"
+    },
+    {
+      "path": "x/agents.md",
+      "patterns": [
+        "**/*"
+      ],
+      "result": "**/*"
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "patterns": [
+        "**/*"
+      ],
+      "result": "**/*"
+    },
+    {
+      "path": "a/.git/config",
+      "patterns": [
+        "**/*"
+      ],
+      "result": "**/*"
+    },
+    {
+      "path": "a/b",
+      "patterns": [
+        "**/*.py"
+      ],
+      "result": null
+    },
+    {
+      "path": ".env",
+      "patterns": [
+        "**/*.py"
+      ],
+      "result": null
+    },
+    {
+      "path": "src/a.py",
+      "patterns": [
+        "**/*.py"
+      ],
+      "result": "**/*.py"
+    },
+    {
+      "path": "Src/App/a.py",
+      "patterns": [
+        "**/*.py"
+      ],
+      "result": "**/*.py"
+    },
+    {
+      "path": "AGENTS.md",
+      "patterns": [
+        "**/*.py"
+      ],
+      "result": null
+    },
+    {
+      "path": "x/agents.md",
+      "patterns": [
+        "**/*.py"
+      ],
+      "result": null
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "patterns": [
+        "**/*.py"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/.git/config",
+      "patterns": [
+        "**/*.py"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/b",
+      "patterns": [
+        "src/**"
+      ],
+      "result": null
+    },
+    {
+      "path": ".env",
+      "patterns": [
+        "src/**"
+      ],
+      "result": null
+    },
+    {
+      "path": "src/a.py",
+      "patterns": [
+        "src/**"
+      ],
+      "result": "src/**"
+    },
+    {
+      "path": "Src/App/a.py",
+      "patterns": [
+        "src/**"
+      ],
+      "result": "src/**"
+    },
+    {
+      "path": "AGENTS.md",
+      "patterns": [
+        "src/**"
+      ],
+      "result": null
+    },
+    {
+      "path": "x/agents.md",
+      "patterns": [
+        "src/**"
+      ],
+      "result": null
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "patterns": [
+        "src/**"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/.git/config",
+      "patterns": [
+        "src/**"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/b",
+      "patterns": [
+        "src/"
+      ],
+      "result": null
+    },
+    {
+      "path": ".env",
+      "patterns": [
+        "src/"
+      ],
+      "result": null
+    },
+    {
+      "path": "src/a.py",
+      "patterns": [
+        "src/"
+      ],
+      "result": "src/"
+    },
+    {
+      "path": "Src/App/a.py",
+      "patterns": [
+        "src/"
+      ],
+      "result": "src/"
+    },
+    {
+      "path": "AGENTS.md",
+      "patterns": [
+        "src/"
+      ],
+      "result": null
+    },
+    {
+      "path": "x/agents.md",
+      "patterns": [
+        "src/"
+      ],
+      "result": null
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "patterns": [
+        "src/"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/.git/config",
+      "patterns": [
+        "src/"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/b",
+      "patterns": [
+        "*.toml"
+      ],
+      "result": null
+    },
+    {
+      "path": ".env",
+      "patterns": [
+        "*.toml"
+      ],
+      "result": null
+    },
+    {
+      "path": "src/a.py",
+      "patterns": [
+        "*.toml"
+      ],
+      "result": null
+    },
+    {
+      "path": "Src/App/a.py",
+      "patterns": [
+        "*.toml"
+      ],
+      "result": null
+    },
+    {
+      "path": "AGENTS.md",
+      "patterns": [
+        "*.toml"
+      ],
+      "result": null
+    },
+    {
+      "path": "x/agents.md",
+      "patterns": [
+        "*.toml"
+      ],
+      "result": null
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "patterns": [
+        "*.toml"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/.git/config",
+      "patterns": [
+        "*.toml"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/b",
+      "patterns": [
+        "[abc].txt"
+      ],
+      "result": null
+    },
+    {
+      "path": ".env",
+      "patterns": [
+        "[abc].txt"
+      ],
+      "result": null
+    },
+    {
+      "path": "src/a.py",
+      "patterns": [
+        "[abc].txt"
+      ],
+      "result": null
+    },
+    {
+      "path": "Src/App/a.py",
+      "patterns": [
+        "[abc].txt"
+      ],
+      "result": null
+    },
+    {
+      "path": "AGENTS.md",
+      "patterns": [
+        "[abc].txt"
+      ],
+      "result": null
+    },
+    {
+      "path": "x/agents.md",
+      "patterns": [
+        "[abc].txt"
+      ],
+      "result": null
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "patterns": [
+        "[abc].txt"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/.git/config",
+      "patterns": [
+        "[abc].txt"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/b",
+      "patterns": [
+        "a[!b]c"
+      ],
+      "result": null
+    },
+    {
+      "path": ".env",
+      "patterns": [
+        "a[!b]c"
+      ],
+      "result": null
+    },
+    {
+      "path": "src/a.py",
+      "patterns": [
+        "a[!b]c"
+      ],
+      "result": null
+    },
+    {
+      "path": "Src/App/a.py",
+      "patterns": [
+        "a[!b]c"
+      ],
+      "result": null
+    },
+    {
+      "path": "AGENTS.md",
+      "patterns": [
+        "a[!b]c"
+      ],
+      "result": null
+    },
+    {
+      "path": "x/agents.md",
+      "patterns": [
+        "a[!b]c"
+      ],
+      "result": null
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "patterns": [
+        "a[!b]c"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/.git/config",
+      "patterns": [
+        "a[!b]c"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/b",
+      "patterns": [
+        "a[?]c"
+      ],
+      "result": null
+    },
+    {
+      "path": ".env",
+      "patterns": [
+        "a[?]c"
+      ],
+      "result": null
+    },
+    {
+      "path": "src/a.py",
+      "patterns": [
+        "a[?]c"
+      ],
+      "result": null
+    },
+    {
+      "path": "Src/App/a.py",
+      "patterns": [
+        "a[?]c"
+      ],
+      "result": null
+    },
+    {
+      "path": "AGENTS.md",
+      "patterns": [
+        "a[?]c"
+      ],
+      "result": null
+    },
+    {
+      "path": "x/agents.md",
+      "patterns": [
+        "a[?]c"
+      ],
+      "result": null
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "patterns": [
+        "a[?]c"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/.git/config",
+      "patterns": [
+        "a[?]c"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/b",
+      "patterns": [
+        "[]]"
+      ],
+      "result": null
+    },
+    {
+      "path": ".env",
+      "patterns": [
+        "[]]"
+      ],
+      "result": null
+    },
+    {
+      "path": "src/a.py",
+      "patterns": [
+        "[]]"
+      ],
+      "result": null
+    },
+    {
+      "path": "Src/App/a.py",
+      "patterns": [
+        "[]]"
+      ],
+      "result": null
+    },
+    {
+      "path": "AGENTS.md",
+      "patterns": [
+        "[]]"
+      ],
+      "result": null
+    },
+    {
+      "path": "x/agents.md",
+      "patterns": [
+        "[]]"
+      ],
+      "result": null
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "patterns": [
+        "[]]"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/.git/config",
+      "patterns": [
+        "[]]"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/b",
+      "patterns": [
+        "[[]"
+      ],
+      "result": null
+    },
+    {
+      "path": ".env",
+      "patterns": [
+        "[[]"
+      ],
+      "result": null
+    },
+    {
+      "path": "src/a.py",
+      "patterns": [
+        "[[]"
+      ],
+      "result": null
+    },
+    {
+      "path": "Src/App/a.py",
+      "patterns": [
+        "[[]"
+      ],
+      "result": null
+    },
+    {
+      "path": "AGENTS.md",
+      "patterns": [
+        "[[]"
+      ],
+      "result": null
+    },
+    {
+      "path": "x/agents.md",
+      "patterns": [
+        "[[]"
+      ],
+      "result": null
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "patterns": [
+        "[[]"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/.git/config",
+      "patterns": [
+        "[[]"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/b",
+      "patterns": [
+        "a?b"
+      ],
+      "result": null
+    },
+    {
+      "path": ".env",
+      "patterns": [
+        "a?b"
+      ],
+      "result": null
+    },
+    {
+      "path": "src/a.py",
+      "patterns": [
+        "a?b"
+      ],
+      "result": null
+    },
+    {
+      "path": "Src/App/a.py",
+      "patterns": [
+        "a?b"
+      ],
+      "result": null
+    },
+    {
+      "path": "AGENTS.md",
+      "patterns": [
+        "a?b"
+      ],
+      "result": null
+    },
+    {
+      "path": "x/agents.md",
+      "patterns": [
+        "a?b"
+      ],
+      "result": null
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "patterns": [
+        "a?b"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/.git/config",
+      "patterns": [
+        "a?b"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/b",
+      "patterns": [
+        "**/AGENTS.md"
+      ],
+      "result": null
+    },
+    {
+      "path": ".env",
+      "patterns": [
+        "**/AGENTS.md"
+      ],
+      "result": null
+    },
+    {
+      "path": "src/a.py",
+      "patterns": [
+        "**/AGENTS.md"
+      ],
+      "result": null
+    },
+    {
+      "path": "Src/App/a.py",
+      "patterns": [
+        "**/AGENTS.md"
+      ],
+      "result": null
+    },
+    {
+      "path": "AGENTS.md",
+      "patterns": [
+        "**/AGENTS.md"
+      ],
+      "result": "**/AGENTS.md"
+    },
+    {
+      "path": "x/agents.md",
+      "patterns": [
+        "**/AGENTS.md"
+      ],
+      "result": "**/AGENTS.md"
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "patterns": [
+        "**/AGENTS.md"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/.git/config",
+      "patterns": [
+        "**/AGENTS.md"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/b",
+      "patterns": [
+        "**/.github/**"
+      ],
+      "result": null
+    },
+    {
+      "path": ".env",
+      "patterns": [
+        "**/.github/**"
+      ],
+      "result": null
+    },
+    {
+      "path": "src/a.py",
+      "patterns": [
+        "**/.github/**"
+      ],
+      "result": null
+    },
+    {
+      "path": "Src/App/a.py",
+      "patterns": [
+        "**/.github/**"
+      ],
+      "result": null
+    },
+    {
+      "path": "AGENTS.md",
+      "patterns": [
+        "**/.github/**"
+      ],
+      "result": null
+    },
+    {
+      "path": "x/agents.md",
+      "patterns": [
+        "**/.github/**"
+      ],
+      "result": null
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "patterns": [
+        "**/.github/**"
+      ],
+      "result": "**/.github/**"
+    },
+    {
+      "path": "a/.git/config",
+      "patterns": [
+        "**/.github/**"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/b",
+      "patterns": [
+        "**/.git"
+      ],
+      "result": null
+    },
+    {
+      "path": ".env",
+      "patterns": [
+        "**/.git"
+      ],
+      "result": null
+    },
+    {
+      "path": "src/a.py",
+      "patterns": [
+        "**/.git"
+      ],
+      "result": null
+    },
+    {
+      "path": "Src/App/a.py",
+      "patterns": [
+        "**/.git"
+      ],
+      "result": null
+    },
+    {
+      "path": "AGENTS.md",
+      "patterns": [
+        "**/.git"
+      ],
+      "result": null
+    },
+    {
+      "path": "x/agents.md",
+      "patterns": [
+        "**/.git"
+      ],
+      "result": null
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "patterns": [
+        "**/.git"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/.git/config",
+      "patterns": [
+        "**/.git"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/b",
+      "patterns": [
+        "a/**/b"
+      ],
+      "result": "a/**/b"
+    },
+    {
+      "path": ".env",
+      "patterns": [
+        "a/**/b"
+      ],
+      "result": null
+    },
+    {
+      "path": "src/a.py",
+      "patterns": [
+        "a/**/b"
+      ],
+      "result": null
+    },
+    {
+      "path": "Src/App/a.py",
+      "patterns": [
+        "a/**/b"
+      ],
+      "result": null
+    },
+    {
+      "path": "AGENTS.md",
+      "patterns": [
+        "a/**/b"
+      ],
+      "result": null
+    },
+    {
+      "path": "x/agents.md",
+      "patterns": [
+        "a/**/b"
+      ],
+      "result": null
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "patterns": [
+        "a/**/b"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/.git/config",
+      "patterns": [
+        "a/**/b"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/b",
+      "patterns": [
+        "a/**/**/b"
+      ],
+      "result": "a/**/**/b"
+    },
+    {
+      "path": ".env",
+      "patterns": [
+        "a/**/**/b"
+      ],
+      "result": null
+    },
+    {
+      "path": "src/a.py",
+      "patterns": [
+        "a/**/**/b"
+      ],
+      "result": null
+    },
+    {
+      "path": "Src/App/a.py",
+      "patterns": [
+        "a/**/**/b"
+      ],
+      "result": null
+    },
+    {
+      "path": "AGENTS.md",
+      "patterns": [
+        "a/**/**/b"
+      ],
+      "result": null
+    },
+    {
+      "path": "x/agents.md",
+      "patterns": [
+        "a/**/**/b"
+      ],
+      "result": null
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "patterns": [
+        "a/**/**/b"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/.git/config",
+      "patterns": [
+        "a/**/**/b"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/b",
+      "patterns": [
+        "a//b"
+      ],
+      "result": null
+    },
+    {
+      "path": ".env",
+      "patterns": [
+        "a//b"
+      ],
+      "result": null
+    },
+    {
+      "path": "src/a.py",
+      "patterns": [
+        "a//b"
+      ],
+      "result": null
+    },
+    {
+      "path": "Src/App/a.py",
+      "patterns": [
+        "a//b"
+      ],
+      "result": null
+    },
+    {
+      "path": "AGENTS.md",
+      "patterns": [
+        "a//b"
+      ],
+      "result": null
+    },
+    {
+      "path": "x/agents.md",
+      "patterns": [
+        "a//b"
+      ],
+      "result": null
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "patterns": [
+        "a//b"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/.git/config",
+      "patterns": [
+        "a//b"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/b",
+      "patterns": [
+        "a.b"
+      ],
+      "result": null
+    },
+    {
+      "path": ".env",
+      "patterns": [
+        "a.b"
+      ],
+      "result": null
+    },
+    {
+      "path": "src/a.py",
+      "patterns": [
+        "a.b"
+      ],
+      "result": null
+    },
+    {
+      "path": "Src/App/a.py",
+      "patterns": [
+        "a.b"
+      ],
+      "result": null
+    },
+    {
+      "path": "AGENTS.md",
+      "patterns": [
+        "a.b"
+      ],
+      "result": null
+    },
+    {
+      "path": "x/agents.md",
+      "patterns": [
+        "a.b"
+      ],
+      "result": null
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "patterns": [
+        "a.b"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/.git/config",
+      "patterns": [
+        "a.b"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/b",
+      "patterns": [
+        "a\\b"
+      ],
+      "result": null
+    },
+    {
+      "path": ".env",
+      "patterns": [
+        "a\\b"
+      ],
+      "result": null
+    },
+    {
+      "path": "src/a.py",
+      "patterns": [
+        "a\\b"
+      ],
+      "result": null
+    },
+    {
+      "path": "Src/App/a.py",
+      "patterns": [
+        "a\\b"
+      ],
+      "result": null
+    },
+    {
+      "path": "AGENTS.md",
+      "patterns": [
+        "a\\b"
+      ],
+      "result": null
+    },
+    {
+      "path": "x/agents.md",
+      "patterns": [
+        "a\\b"
+      ],
+      "result": null
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "patterns": [
+        "a\\b"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/.git/config",
+      "patterns": [
+        "a\\b"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/b",
+      "patterns": [
+        "A/B"
+      ],
+      "result": "A/B"
+    },
+    {
+      "path": ".env",
+      "patterns": [
+        "A/B"
+      ],
+      "result": null
+    },
+    {
+      "path": "src/a.py",
+      "patterns": [
+        "A/B"
+      ],
+      "result": null
+    },
+    {
+      "path": "Src/App/a.py",
+      "patterns": [
+        "A/B"
+      ],
+      "result": null
+    },
+    {
+      "path": "AGENTS.md",
+      "patterns": [
+        "A/B"
+      ],
+      "result": null
+    },
+    {
+      "path": "x/agents.md",
+      "patterns": [
+        "A/B"
+      ],
+      "result": null
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "patterns": [
+        "A/B"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/.git/config",
+      "patterns": [
+        "A/B"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/b",
+      "patterns": [
+        "ÄÖÜ/**"
+      ],
+      "result": null
+    },
+    {
+      "path": ".env",
+      "patterns": [
+        "ÄÖÜ/**"
+      ],
+      "result": null
+    },
+    {
+      "path": "src/a.py",
+      "patterns": [
+        "ÄÖÜ/**"
+      ],
+      "result": null
+    },
+    {
+      "path": "Src/App/a.py",
+      "patterns": [
+        "ÄÖÜ/**"
+      ],
+      "result": null
+    },
+    {
+      "path": "AGENTS.md",
+      "patterns": [
+        "ÄÖÜ/**"
+      ],
+      "result": null
+    },
+    {
+      "path": "x/agents.md",
+      "patterns": [
+        "ÄÖÜ/**"
+      ],
+      "result": null
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "patterns": [
+        "ÄÖÜ/**"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/.git/config",
+      "patterns": [
+        "ÄÖÜ/**"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/b",
+      "patterns": [
+        "ß"
+      ],
+      "result": null
+    },
+    {
+      "path": ".env",
+      "patterns": [
+        "ß"
+      ],
+      "result": null
+    },
+    {
+      "path": "src/a.py",
+      "patterns": [
+        "ß"
+      ],
+      "result": null
+    },
+    {
+      "path": "Src/App/a.py",
+      "patterns": [
+        "ß"
+      ],
+      "result": null
+    },
+    {
+      "path": "AGENTS.md",
+      "patterns": [
+        "ß"
+      ],
+      "result": null
+    },
+    {
+      "path": "x/agents.md",
+      "patterns": [
+        "ß"
+      ],
+      "result": null
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "patterns": [
+        "ß"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/.git/config",
+      "patterns": [
+        "ß"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/b",
+      "patterns": [
+        "İ"
+      ],
+      "result": null
+    },
+    {
+      "path": ".env",
+      "patterns": [
+        "İ"
+      ],
+      "result": null
+    },
+    {
+      "path": "src/a.py",
+      "patterns": [
+        "İ"
+      ],
+      "result": null
+    },
+    {
+      "path": "Src/App/a.py",
+      "patterns": [
+        "İ"
+      ],
+      "result": null
+    },
+    {
+      "path": "AGENTS.md",
+      "patterns": [
+        "İ"
+      ],
+      "result": null
+    },
+    {
+      "path": "x/agents.md",
+      "patterns": [
+        "İ"
+      ],
+      "result": null
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "patterns": [
+        "İ"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/.git/config",
+      "patterns": [
+        "İ"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/b",
+      "patterns": [
+        "K"
+      ],
+      "result": null
+    },
+    {
+      "path": ".env",
+      "patterns": [
+        "K"
+      ],
+      "result": null
+    },
+    {
+      "path": "src/a.py",
+      "patterns": [
+        "K"
+      ],
+      "result": null
+    },
+    {
+      "path": "Src/App/a.py",
+      "patterns": [
+        "K"
+      ],
+      "result": null
+    },
+    {
+      "path": "AGENTS.md",
+      "patterns": [
+        "K"
+      ],
+      "result": null
+    },
+    {
+      "path": "x/agents.md",
+      "patterns": [
+        "K"
+      ],
+      "result": null
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "patterns": [
+        "K"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/.git/config",
+      "patterns": [
+        "K"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/b",
+      "patterns": [
+        "a[b"
+      ],
+      "result": null
+    },
+    {
+      "path": ".env",
+      "patterns": [
+        "a[b"
+      ],
+      "result": null
+    },
+    {
+      "path": "src/a.py",
+      "patterns": [
+        "a[b"
+      ],
+      "result": null
+    },
+    {
+      "path": "Src/App/a.py",
+      "patterns": [
+        "a[b"
+      ],
+      "result": null
+    },
+    {
+      "path": "AGENTS.md",
+      "patterns": [
+        "a[b"
+      ],
+      "result": null
+    },
+    {
+      "path": "x/agents.md",
+      "patterns": [
+        "a[b"
+      ],
+      "result": null
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "patterns": [
+        "a[b"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/.git/config",
+      "patterns": [
+        "a[b"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/b",
+      "patterns": [
+        "a[b]c"
+      ],
+      "result": null
+    },
+    {
+      "path": ".env",
+      "patterns": [
+        "a[b]c"
+      ],
+      "result": null
+    },
+    {
+      "path": "src/a.py",
+      "patterns": [
+        "a[b]c"
+      ],
+      "result": null
+    },
+    {
+      "path": "Src/App/a.py",
+      "patterns": [
+        "a[b]c"
+      ],
+      "result": null
+    },
+    {
+      "path": "AGENTS.md",
+      "patterns": [
+        "a[b]c"
+      ],
+      "result": null
+    },
+    {
+      "path": "x/agents.md",
+      "patterns": [
+        "a[b]c"
+      ],
+      "result": null
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "patterns": [
+        "a[b]c"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/.git/config",
+      "patterns": [
+        "a[b]c"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/b",
+      "patterns": [
+        "[z-a]"
+      ],
+      "result": null
+    },
+    {
+      "path": ".env",
+      "patterns": [
+        "[z-a]"
+      ],
+      "result": null
+    },
+    {
+      "path": "src/a.py",
+      "patterns": [
+        "[z-a]"
+      ],
+      "result": null
+    },
+    {
+      "path": "Src/App/a.py",
+      "patterns": [
+        "[z-a]"
+      ],
+      "result": null
+    },
+    {
+      "path": "AGENTS.md",
+      "patterns": [
+        "[z-a]"
+      ],
+      "result": null
+    },
+    {
+      "path": "x/agents.md",
+      "patterns": [
+        "[z-a]"
+      ],
+      "result": null
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "patterns": [
+        "[z-a]"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/.git/config",
+      "patterns": [
+        "[z-a]"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/b",
+      "patterns": [
+        "[]"
+      ],
+      "result": null
+    },
+    {
+      "path": ".env",
+      "patterns": [
+        "[]"
+      ],
+      "result": null
+    },
+    {
+      "path": "src/a.py",
+      "patterns": [
+        "[]"
+      ],
+      "result": null
+    },
+    {
+      "path": "Src/App/a.py",
+      "patterns": [
+        "[]"
+      ],
+      "result": null
+    },
+    {
+      "path": "AGENTS.md",
+      "patterns": [
+        "[]"
+      ],
+      "result": null
+    },
+    {
+      "path": "x/agents.md",
+      "patterns": [
+        "[]"
+      ],
+      "result": null
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "patterns": [
+        "[]"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/.git/config",
+      "patterns": [
+        "[]"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/b",
+      "patterns": [
+        "[!]"
+      ],
+      "result": null
+    },
+    {
+      "path": ".env",
+      "patterns": [
+        "[!]"
+      ],
+      "result": null
+    },
+    {
+      "path": "src/a.py",
+      "patterns": [
+        "[!]"
+      ],
+      "result": null
+    },
+    {
+      "path": "Src/App/a.py",
+      "patterns": [
+        "[!]"
+      ],
+      "result": null
+    },
+    {
+      "path": "AGENTS.md",
+      "patterns": [
+        "[!]"
+      ],
+      "result": null
+    },
+    {
+      "path": "x/agents.md",
+      "patterns": [
+        "[!]"
+      ],
+      "result": null
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "patterns": [
+        "[!]"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/.git/config",
+      "patterns": [
+        "[!]"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/b",
+      "patterns": [
+        "a[a-]b"
+      ],
+      "result": null
+    },
+    {
+      "path": ".env",
+      "patterns": [
+        "a[a-]b"
+      ],
+      "result": null
+    },
+    {
+      "path": "src/a.py",
+      "patterns": [
+        "a[a-]b"
+      ],
+      "result": null
+    },
+    {
+      "path": "Src/App/a.py",
+      "patterns": [
+        "a[a-]b"
+      ],
+      "result": null
+    },
+    {
+      "path": "AGENTS.md",
+      "patterns": [
+        "a[a-]b"
+      ],
+      "result": null
+    },
+    {
+      "path": "x/agents.md",
+      "patterns": [
+        "a[a-]b"
+      ],
+      "result": null
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "patterns": [
+        "a[a-]b"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/.git/config",
+      "patterns": [
+        "a[a-]b"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/b",
+      "patterns": [
+        "a[-a]b"
+      ],
+      "result": null
+    },
+    {
+      "path": ".env",
+      "patterns": [
+        "a[-a]b"
+      ],
+      "result": null
+    },
+    {
+      "path": "src/a.py",
+      "patterns": [
+        "a[-a]b"
+      ],
+      "result": null
+    },
+    {
+      "path": "Src/App/a.py",
+      "patterns": [
+        "a[-a]b"
+      ],
+      "result": null
+    },
+    {
+      "path": "AGENTS.md",
+      "patterns": [
+        "a[-a]b"
+      ],
+      "result": null
+    },
+    {
+      "path": "x/agents.md",
+      "patterns": [
+        "a[-a]b"
+      ],
+      "result": null
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "patterns": [
+        "a[-a]b"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/.git/config",
+      "patterns": [
+        "a[-a]b"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/b",
+      "patterns": [
+        "a[!]b]c"
+      ],
+      "result": null
+    },
+    {
+      "path": ".env",
+      "patterns": [
+        "a[!]b]c"
+      ],
+      "result": null
+    },
+    {
+      "path": "src/a.py",
+      "patterns": [
+        "a[!]b]c"
+      ],
+      "result": null
+    },
+    {
+      "path": "Src/App/a.py",
+      "patterns": [
+        "a[!]b]c"
+      ],
+      "result": null
+    },
+    {
+      "path": "AGENTS.md",
+      "patterns": [
+        "a[!]b]c"
+      ],
+      "result": null
+    },
+    {
+      "path": "x/agents.md",
+      "patterns": [
+        "a[!]b]c"
+      ],
+      "result": null
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "patterns": [
+        "a[!]b]c"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/.git/config",
+      "patterns": [
+        "a[!]b]c"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/b",
+      "patterns": [
+        "**/.env.*"
+      ],
+      "result": null
+    },
+    {
+      "path": ".env",
+      "patterns": [
+        "**/.env.*"
+      ],
+      "result": null
+    },
+    {
+      "path": "src/a.py",
+      "patterns": [
+        "**/.env.*"
+      ],
+      "result": null
+    },
+    {
+      "path": "Src/App/a.py",
+      "patterns": [
+        "**/.env.*"
+      ],
+      "result": null
+    },
+    {
+      "path": "AGENTS.md",
+      "patterns": [
+        "**/.env.*"
+      ],
+      "result": null
+    },
+    {
+      "path": "x/agents.md",
+      "patterns": [
+        "**/.env.*"
+      ],
+      "result": null
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "patterns": [
+        "**/.env.*"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/.git/config",
+      "patterns": [
+        "**/.env.*"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/b",
+      "patterns": [
+        "src/*.py"
+      ],
+      "result": null
+    },
+    {
+      "path": ".env",
+      "patterns": [
+        "src/*.py"
+      ],
+      "result": null
+    },
+    {
+      "path": "src/a.py",
+      "patterns": [
+        "src/*.py"
+      ],
+      "result": "src/*.py"
+    },
+    {
+      "path": "Src/App/a.py",
+      "patterns": [
+        "src/*.py"
+      ],
+      "result": null
+    },
+    {
+      "path": "AGENTS.md",
+      "patterns": [
+        "src/*.py"
+      ],
+      "result": null
+    },
+    {
+      "path": "x/agents.md",
+      "patterns": [
+        "src/*.py"
+      ],
+      "result": null
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "patterns": [
+        "src/*.py"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/.git/config",
+      "patterns": [
+        "src/*.py"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/b",
+      "patterns": [
+        "A/B"
+      ],
+      "result": "A/B"
+    },
+    {
+      "path": "äöü/x",
+      "patterns": [
+        "ÄÖÜ/**"
+      ],
+      "result": "ÄÖÜ/**"
+    },
+    {
+      "path": "SS",
+      "patterns": [
+        "ß"
+      ],
+      "result": "ß"
+    },
+    {
+      "path": "ss",
+      "patterns": [
+        "ß"
+      ],
+      "result": "ß"
+    },
+    {
+      "path": "i̇",
+      "patterns": [
+        "İ"
+      ],
+      "result": "İ"
+    },
+    {
+      "path": "i",
+      "patterns": [
+        "İ"
+      ],
+      "result": null
+    },
+    {
+      "path": "k",
+      "patterns": [
+        "K"
+      ],
+      "result": "K"
+    },
+    {
+      "path": "K",
+      "patterns": [
+        "K"
+      ],
+      "result": "K"
+    },
+    {
+      "path": "SS/x",
+      "patterns": [
+        "ss/**"
+      ],
+      "result": "ss/**"
+    },
+    {
+      "path": "Src/a.py",
+      "patterns": [
+        "**/*.PY"
+      ],
+      "result": "**/*.PY"
+    },
+    {
+      "path": "deploy/.Env.local",
+      "patterns": [
+        "**/.ENV.*"
+      ],
+      "result": "**/.ENV.*"
+    },
+    {
+      "path": "sub/agents.md",
+      "patterns": [
+        "**/AGENTS.MD"
+      ],
+      "result": "**/AGENTS.MD"
+    },
+    {
+      "path": "a]b",
+      "patterns": [
+        "[]]"
+      ],
+      "result": null
+    },
+    {
+      "path": "a[b",
+      "patterns": [
+        "[[]"
+      ],
+      "result": null
+    },
+    {
+      "path": "a[b",
+      "patterns": [
+        "[[]"
+      ],
+      "result": null
+    },
+    {
+      "path": "aec",
+      "patterns": [
+        "a[!b]c"
+      ],
+      "result": "a[!b]c"
+    },
+    {
+      "path": "abc",
+      "patterns": [
+        "a[!b]c"
+      ],
+      "result": null
+    },
+    {
+      "path": "a]c",
+      "patterns": [
+        "a[!b]c"
+      ],
+      "result": "a[!b]c"
+    },
+    {
+      "path": "a]c",
+      "patterns": [
+        "a[!]b]c"
+      ],
+      "result": null
+    },
+    {
+      "path": "a-b",
+      "patterns": [
+        "a[a-]b"
+      ],
+      "result": "a[a-]b"
+    },
+    {
+      "path": "a-b",
+      "patterns": [
+        "a[-a]b"
+      ],
+      "result": "a[-a]b"
+    },
+    {
+      "path": "z",
+      "patterns": [
+        "[z-a]"
+      ],
+      "result": null
+    },
+    {
+      "path": "x",
+      "patterns": [
+        "[]"
+      ],
+      "result": null
+    },
+    {
+      "path": "x",
+      "patterns": [
+        "[!]"
+      ],
+      "result": null
+    },
+    {
+      "path": "a/.env",
+      "patterns": [
+        "**/.env",
+        "**"
+      ],
+      "result": "**/.env"
+    },
+    {
+      "path": "src/x.py",
+      "patterns": [
+        "src/**",
+        "**/x.py"
+      ],
+      "result": "src/**"
+    },
+    {
+      "path": "README.md",
+      "patterns": [
+        "src/**",
+        "README.md"
+      ],
+      "result": "README.md"
+    },
+    {
+      "path": "a/b",
+      "patterns": [
+        "x/**",
+        "**"
+      ],
+      "result": "**"
+    }
+  ],
+  "redaction": [
+    {
+      "has_key": true,
+      "text_hex": "544f4b454e203d20276768705f61314232613142326131423261314232613142326131423261314232613142326131423227",
+      "key_lines_hex": [
+        "544f4b454e203d20276768705f61314232613142326131423261314232613142326131423261314232613142326131423227"
+      ],
+      "redacted_hex": "544f4b454e203d20275b6b65792072656d6f7665645d27"
+    },
+    {
+      "has_key": true,
+      "text_hex": "7820736b2d6161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161612079",
+      "key_lines_hex": [
+        "7820736b2d6161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161612079"
+      ],
+      "redacted_hex": "78205b6b65792072656d6f7665645d2079"
+    },
+    {
+      "has_key": false,
+      "text_hex": "7820736b2d61616161616161616161616161616161616161616161616161616161616161",
+      "key_lines_hex": [],
+      "redacted_hex": "7820736b2d61616161616161616161616161616161616161616161616161616161616161"
+    },
+    {
+      "has_key": true,
+      "text_hex": "7820676c7061742d6162434431325fc3a92d6162434431325fc3a92d6162434431325fc3a92d",
+      "key_lines_hex": [
+        "7820676c7061742d6162434431325fc3a92d6162434431325fc3a92d6162434431325fc3a92d"
+      ],
+      "redacted_hex": "78205b6b65792072656d6f7665645d"
+    },
+    {
+      "has_key": false,
+      "text_hex": "7820676c7061742d61616161616161616161616161616161616161cc8162",
+      "key_lines_hex": [],
+      "redacted_hex": "7820676c7061742d61616161616161616161616161616161616161cc8162"
+    },
+    {
+      "has_key": true,
+      "text_hex": "7820414b494141424344454647484142434445464748",
+      "key_lines_hex": [
+        "7820414b494141424344454647484142434445464748"
+      ],
+      "redacted_hex": "78205b6b65792072656d6f7665645d"
+    },
+    {
+      "has_key": false,
+      "text_hex": "414b49414142434445464748414243444546474861",
+      "key_lines_hex": [],
+      "redacted_hex": "414b49414142434445464748414243444546474861"
+    },
+    {
+      "has_key": false,
+      "text_hex": "78414b494141424344454647484142434445464748",
+      "key_lines_hex": [],
+      "redacted_hex": "78414b494141424344454647484142434445464748"
+    },
+    {
+      "has_key": true,
+      "text_hex": "2d414b494141424344454647484142434445464748",
+      "key_lines_hex": [
+        "2d414b494141424344454647484142434445464748"
+      ],
+      "redacted_hex": "2d5b6b65792072656d6f7665645d"
+    },
+    {
+      "has_key": true,
+      "text_hex": "cc81414b494141424344454647484142434445464748",
+      "key_lines_hex": [
+        "cc81414b494141424344454647484142434445464748"
+      ],
+      "redacted_hex": "cc815b6b65792072656d6f7665645d"
+    },
+    {
+      "has_key": true,
+      "text_hex": "e280bf414b494141424344454647484142434445464748",
+      "key_lines_hex": [
+        "e280bf414b494141424344454647484142434445464748"
+      ],
+      "redacted_hex": "e280bf5b6b65792072656d6f7665645d"
+    },
+    {
+      "has_key": false,
+      "text_hex": "c3a9414b494141424344454647484142434445464748",
+      "key_lines_hex": [],
+      "redacted_hex": "c3a9414b494141424344454647484142434445464748"
+    },
+    {
+      "has_key": true,
+      "text_hex": "2d2d2d2d2d424547494e2050524956415445204b45592d2d2d2d2d20626f6479202d2d2d2d2d454e442050524956415445204b45592d2d2d2d2d",
+      "key_lines_hex": [
+        "2d2d2d2d2d424547494e2050524956415445204b45592d2d2d2d2d20626f6479202d2d2d2d2d454e442050524956415445204b45592d2d2d2d2d"
+      ],
+      "redacted_hex": "5b6b65792072656d6f7665645d"
+    },
+    {
+      "has_key": true,
+      "text_hex": "2d2d2d2d2d424547494e2050524956415445204b45592d2d2d2d2d0a4d494945765149424144414e42676b71686b6947397730424151454641415343424b63776767536a416745410a4d494945765149424144414e42676b71686b6947397730424151454641415343424b63776767536a416745410a4d494945765149424144414e42676b71686b6947397730424151454641415343424b63776767536a416745410a2d2d2d2d2d454e442050524956415445204b45592d2d2d2d2d",
+      "key_lines_hex": [
+        "2d2d2d2d2d424547494e2050524956415445204b45592d2d2d2d2d"
+      ],
+      "redacted_hex": "5b6b65792072656d6f7665645d"
+    },
+    {
+      "has_key": true,
+      "text_hex": "2d2d2d2d2d424547494e2050524956415445204b45592d2d2d2d2d2061616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161",
+      "key_lines_hex": [
+        "2d2d2d2d2d424547494e2050524956415445204b45592d2d2d2d2d2061616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161"
+      ],
+      "redacted_hex": "5b6b65792072656d6f7665645d"
+    },
+    {
+      "has_key": true,
+      "text_hex": "6b206768705f006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061002079",
+      "key_lines_hex": [
+        "6b206768705f006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061002079"
+      ],
+      "redacted_hex": "6b205b6b65792072656d6f7665645d2079"
+    },
+    {
+      "has_key": false,
+      "text_hex": "610062",
+      "key_lines_hex": [],
+      "redacted_hex": "6162"
+    },
+    {
+      "has_key": true,
+      "text_hex": "610a2d2d2d2d2d424547494e2050524956415445204b45592d2d2d2d2d0a4d494945765149424144414e42676b71686b6947397730424151454641415343424b63776767536a416745410a4d494945765149424144414e42676b71686b6947397730424151454641415343424b63776767536a416745410a4d494945765149424144414e42676b71686b6947397730424151454641415343424b63776767536a416745410a2d2d2d2d2d454e442050524956415445204b45592d2d2d2d2d0a62",
+      "key_lines_hex": [
+        "2d2d2d2d2d424547494e2050524956415445204b45592d2d2d2d2d"
+      ],
+      "redacted_hex": "610a5b6b65792072656d6f7665645d0a62"
+    },
+    {
+      "has_key": true,
+      "text_hex": "611c2d2d2d2d2d424547494e2050524956415445204b45592d2d2d2d2d20616161616161616161616161616161616161616161616161616161616161e280a82d2d2d2d2d424547494e2050524956415445204b45592d2d2d2d2d20616161616161616161616161616161616161616161616161616161616161",
+      "key_lines_hex": [
+        "611c2d2d2d2d2d424547494e2050524956415445204b45592d2d2d2d2d20616161616161616161616161616161616161616161616161616161616161e280a82d2d2d2d2d424547494e2050524956415445204b45592d2d2d2d2d20616161616161616161616161616161616161616161616161616161616161"
+      ],
+      "redacted_hex": "611c5b6b65792072656d6f7665645de280a85b6b65792072656d6f7665645d"
+    },
+    {
+      "has_key": false,
+      "text_hex": "20202020202020204162314162314162314162314162314162314162314162314162314162314162314162314162314162314162314162314162314162314162314162310a2b2b2b2b2b2b2b2b587932587932587932587932587932587932587932587932587932587932587932587932587932587932587932587932587932587932587932587932",
+      "key_lines_hex": [],
+      "redacted_hex": "5b6b65792072656d6f7665645d"
+    },
+    {
+      "has_key": false,
+      "text_hex": "2020202020202020204162314162314162314162314162314162314162314162314162314162314162314162314162314162314162314162314162314162314162314162310a2020202020202020416232416232416232416232416232416232416232416232416232416232416232416232416232416232416232416232416232416232416232416232",
+      "key_lines_hex": [],
+      "redacted_hex": "2020202020202020204162314162314162314162314162314162314162314162314162314162314162314162314162314162314162314162314162314162314162314162310a2020202020202020416232416232416232416232416232416232416232416232416232416232416232416232416232416232416232416232416232416232416232416232"
+    },
+    {
+      "has_key": false,
+      "text_hex": "20202020202020204162314162314162314162314162314162314162314162314162314162314162314162314162314162314162314162314162314162314162314162313d3d20090d22272c5c0a20202020202020204162324162324162324162324162324162324162324162324162324162324162324162324162324162324162324162324162324162324162324162323d3d3d0a6f6b",
+      "key_lines_hex": [],
+      "redacted_hex": "20202020202020204162314162314162314162314162314162314162314162314162314162314162314162314162314162314162314162314162314162314162314162313d3d20090d22272c5c0a20202020202020204162324162324162324162324162324162324162324162324162324162324162324162324162324162324162324162324162324162324162324162323d3d3d0a6f6b"
+    },
+    {
+      "has_key": false,
+      "text_hex": "20202020202020204162314162314162314162314162314162314162314162314162314162314162314162314162314162314162314162314162314162314162314162310a20202020202020204162324162324162324162324162324162324162324162324162324162324162324162324162324162324162324162324162324162324162324162320a78",
+      "key_lines_hex": [],
+      "redacted_hex": "5b6b65792072656d6f7665645d0a78"
+    },
+    {
+      "has_key": false,
+      "text_hex": "20614162314162314162314162314162314162314162314162314162314162314162314162314162314162314162314162314162314162314162314162310a2b62416232416232416232416232416232416232416232416232416232416232416232416232416232416232416232416232416232416232416232416232",
+      "key_lines_hex": [],
+      "redacted_hex": "5b6b65792072656d6f7665645d"
+    },
+    {
+      "has_key": false,
+      "text_hex": "614141414141414141414141414141414141414141414141414141414141410a62424242424242424242424242424242424242424242424242424242424242",
+      "key_lines_hex": [],
+      "redacted_hex": "614141414141414141414141414141414141414141414141414141414141410a62424242424242424242424242424242424242424242424242424242424242"
+    },
+    {
+      "has_key": false,
+      "text_hex": "6161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161310a626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626232",
+      "key_lines_hex": [],
+      "redacted_hex": "6161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161310a626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626232"
+    }
+  ]
+}
