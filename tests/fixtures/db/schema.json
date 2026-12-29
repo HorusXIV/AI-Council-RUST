@@ -1,0 +1,251 @@
+{
+  "user_version": 7,
+  "sqlite_master": [
+    {
+      "type": "index",
+      "name": "answers_at",
+      "tbl_name": "answers",
+      "sql": "CREATE INDEX answers_at ON answers(at)"
+    },
+    {
+      "type": "index",
+      "name": "answers_attempt",
+      "tbl_name": "answers",
+      "sql": "CREATE INDEX answers_attempt ON answers(attempt_id)"
+    },
+    {
+      "type": "index",
+      "name": "events_job",
+      "tbl_name": "events",
+      "sql": "CREATE INDEX events_job ON events(job_id, seq)"
+    },
+    {
+      "type": "index",
+      "name": "messages_inbox",
+      "tbl_name": "messages",
+      "sql": "CREATE INDEX messages_inbox ON messages(recipient, read_at)"
+    },
+    {
+      "type": "index",
+      "name": "messages_task",
+      "tbl_name": "messages",
+      "sql": "CREATE INDEX messages_task ON messages(task_id, created_at)"
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_allowances_1",
+      "tbl_name": "allowances",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_attempts_1",
+      "tbl_name": "attempts",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_attempts_2",
+      "tbl_name": "attempts",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_decisions_1",
+      "tbl_name": "decisions",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_flags_1",
+      "tbl_name": "flags",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_gauges_1",
+      "tbl_name": "gauges",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_jobs_1",
+      "tbl_name": "jobs",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_messages_1",
+      "tbl_name": "messages",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_messages_2",
+      "tbl_name": "messages",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_providers_1",
+      "tbl_name": "providers",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_pull_requests_1",
+      "tbl_name": "pull_requests",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_sessions_1",
+      "tbl_name": "sessions",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_task_deps_1",
+      "tbl_name": "task_deps",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_tasks_1",
+      "tbl_name": "tasks",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_tasks_2",
+      "tbl_name": "tasks",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_validations_1",
+      "tbl_name": "validations",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_waits_1",
+      "tbl_name": "waits",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "tasks_job",
+      "tbl_name": "tasks",
+      "sql": "CREATE INDEX tasks_job ON tasks(job_id)"
+    },
+    {
+      "type": "index",
+      "name": "tasks_state",
+      "tbl_name": "tasks",
+      "sql": "CREATE INDEX tasks_state ON tasks(state, priority DESC, created_at)"
+    },
+    {
+      "type": "table",
+      "name": "allowances",
+      "tbl_name": "allowances",
+      "sql": "CREATE TABLE allowances (\n  provider TEXT NOT NULL, name TEXT NOT NULL, used REAL NOT NULL, resets_at REAL, updated_at REAL NOT NULL,\n  PRIMARY KEY (provider, name)\n) STRICT"
+    },
+    {
+      "type": "table",
+      "name": "answers",
+      "tbl_name": "answers",
+      "sql": "CREATE TABLE answers (\n  seq INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, provider TEXT NOT NULL, attempt_id TEXT NOT NULL,\n  seconds REAL NOT NULL, first_token REAL NOT NULL, speed REAL,\n  in_flight INTEGER NOT NULL, input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL\n) STRICT"
+    },
+    {
+      "type": "table",
+      "name": "attempts",
+      "tbl_name": "attempts",
+      "sql": "CREATE TABLE attempts (\n  id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), number INTEGER NOT NULL,\n  agent_id TEXT NOT NULL, provider TEXT NOT NULL, started_at REAL NOT NULL, ended_at REAL,\n  outcome TEXT, detail TEXT NOT NULL DEFAULT '', requests INTEGER NOT NULL DEFAULT 0,\n  input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0,\n  UNIQUE (task_id, number)\n) STRICT"
+    },
+    {
+      "type": "table",
+      "name": "decisions",
+      "tbl_name": "decisions",
+      "sql": "CREATE TABLE decisions (\n  id TEXT PRIMARY KEY, job_id TEXT NOT NULL REFERENCES jobs(id), task_id TEXT REFERENCES tasks(id),\n  author TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, data_policy TEXT NOT NULL,\n  supersedes TEXT REFERENCES decisions(id), created_at REAL NOT NULL\n) STRICT"
+    },
+    {
+      "type": "table",
+      "name": "events",
+      "tbl_name": "events",
+      "sql": "CREATE TABLE events (\n  seq INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, kind TEXT NOT NULL, job_id TEXT, task_id TEXT,\n  agent_id TEXT, data TEXT NOT NULL\n) STRICT"
+    },
+    {
+      "type": "table",
+      "name": "flags",
+      "tbl_name": "flags",
+      "sql": "CREATE TABLE flags (name TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at REAL NOT NULL) STRICT"
+    },
+    {
+      "type": "table",
+      "name": "gauges",
+      "tbl_name": "gauges",
+      "sql": "CREATE TABLE gauges (\n  provider TEXT PRIMARY KEY, \"limit\" INTEGER NOT NULL, in_flight INTEGER NOT NULL, waiting INTEGER NOT NULL,\n  speed REAL, normal_speed REAL, updated_at REAL NOT NULL\n) STRICT"
+    },
+    {
+      "type": "table",
+      "name": "jobs",
+      "tbl_name": "jobs",
+      "sql": "CREATE TABLE jobs (\n  id TEXT PRIMARY KEY, project TEXT NOT NULL, objective TEXT NOT NULL, mode TEXT NOT NULL,\n  source_repo TEXT NOT NULL, base_commit TEXT NOT NULL DEFAULT '', data_policy TEXT NOT NULL,\n  fhnw_eligible INTEGER NOT NULL, tools TEXT NOT NULL DEFAULT '[]', state TEXT NOT NULL,\n  deadline REAL, created_at REAL NOT NULL\n, github INTEGER NOT NULL DEFAULT 0, copilot INTEGER NOT NULL DEFAULT 0) STRICT"
+    },
+    {
+      "type": "table",
+      "name": "messages",
+      "tbl_name": "messages",
+      "sql": "CREATE TABLE messages (\n  id TEXT PRIMARY KEY, job_id TEXT NOT NULL REFERENCES jobs(id), task_id TEXT NOT NULL REFERENCES tasks(id),\n  thread_id TEXT NOT NULL, reply_to TEXT REFERENCES messages(id), sender TEXT NOT NULL, recipient TEXT NOT NULL,\n  type TEXT NOT NULL, body TEXT NOT NULL, evidence TEXT NOT NULL, refs TEXT NOT NULL, urgent INTEGER NOT NULL,\n  data_policy TEXT NOT NULL, created_at REAL NOT NULL, read_at REAL, acked_at REAL, dedupe_key TEXT UNIQUE\n) STRICT"
+    },
+    {
+      "type": "table",
+      "name": "providers",
+      "tbl_name": "providers",
+      "sql": "CREATE TABLE providers (\n  name TEXT PRIMARY KEY, paused INTEGER NOT NULL DEFAULT 0, down_until REAL NOT NULL DEFAULT 0,\n  failures INTEGER NOT NULL DEFAULT 0, reset_known INTEGER NOT NULL DEFAULT 0,\n  detail TEXT NOT NULL DEFAULT '', updated_at REAL NOT NULL\n) STRICT"
+    },
+    {
+      "type": "table",
+      "name": "pull_requests",
+      "tbl_name": "pull_requests",
+      "sql": "CREATE TABLE pull_requests (\n  job_id TEXT PRIMARY KEY REFERENCES jobs(id), repository TEXT NOT NULL, base TEXT NOT NULL,\n  branch TEXT NOT NULL, head TEXT NOT NULL, number INTEGER, url TEXT NOT NULL, title TEXT NOT NULL,\n  state TEXT NOT NULL, note TEXT NOT NULL, since REAL NOT NULL, next_look REAL NOT NULL, failures INTEGER NOT NULL,\n  task_id TEXT REFERENCES tasks(id), asked REAL NOT NULL, review TEXT NOT NULL, judged TEXT NOT NULL,\n  rounds INTEGER NOT NULL, again INTEGER NOT NULL\n) STRICT"
+    },
+    {
+      "type": "table",
+      "name": "sessions",
+      "tbl_name": "sessions",
+      "sql": "CREATE TABLE sessions (\n  agent_id TEXT NOT NULL, task_id TEXT NOT NULL REFERENCES tasks(id), provider TEXT NOT NULL,\n  session_id TEXT NOT NULL, updated_at REAL NOT NULL, PRIMARY KEY (agent_id, task_id)\n) STRICT"
+    },
+    {
+      "type": "table",
+      "name": "sqlite_sequence",
+      "tbl_name": "sqlite_sequence",
+      "sql": "CREATE TABLE sqlite_sequence(name,seq)"
+    },
+    {
+      "type": "table",
+      "name": "task_deps",
+      "tbl_name": "task_deps",
+      "sql": "CREATE TABLE task_deps (\n  task_id TEXT NOT NULL REFERENCES tasks(id), depends_on TEXT NOT NULL REFERENCES tasks(id),\n  PRIMARY KEY (task_id, depends_on)\n) STRICT"
+    },
+    {
+      "type": "table",
+      "name": "tasks",
+      "tbl_name": "tasks",
+      "sql": "CREATE TABLE tasks (\n  id TEXT PRIMARY KEY, job_id TEXT NOT NULL REFERENCES jobs(id), parent_id TEXT REFERENCES tasks(id),\n  depth INTEGER NOT NULL DEFAULT 0, contract TEXT NOT NULL, state TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '',\n  priority INTEGER NOT NULL DEFAULT 0, agent_id TEXT, attempts INTEGER NOT NULL DEFAULT 0,\n  interruptions INTEGER NOT NULL DEFAULT 0, not_before REAL NOT NULL DEFAULT 0,\n  lease_owner TEXT, lease_expires REAL, \"commit\" TEXT, dedupe_key TEXT UNIQUE,\n  created_at REAL NOT NULL, updated_at REAL NOT NULL\n, spent_before INTEGER NOT NULL DEFAULT 0) STRICT"
+    },
+    {
+      "type": "table",
+      "name": "validations",
+      "tbl_name": "validations",
+      "sql": "CREATE TABLE validations (\n  id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), attempt_id TEXT NOT NULL,\n  passed INTEGER NOT NULL, fingerprint TEXT NOT NULL, report TEXT NOT NULL, created_at REAL NOT NULL\n) STRICT"
+    },
+    {
+      "type": "table",
+      "name": "waits",
+      "tbl_name": "waits",
+      "sql": "CREATE TABLE waits (\n  task_id TEXT PRIMARY KEY REFERENCES tasks(id), agent_id TEXT NOT NULL,\n  on_agent TEXT, message_id TEXT REFERENCES messages(id), on_task TEXT REFERENCES tasks(id),\n  created_at REAL NOT NULL, expires_at REAL NOT NULL,\n  CHECK ((on_agent IS NOT NULL AND message_id IS NOT NULL) <> (on_task IS NOT NULL))\n) STRICT"
+    }
+  ]
+}
