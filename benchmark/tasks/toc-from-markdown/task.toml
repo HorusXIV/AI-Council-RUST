@@ -1,0 +1,58 @@
+title = "Build a table of contents from Markdown"
+kind = "feature"
+difficulty = "easy"
+objective = "Add a function that turns Markdown headings into a nested list of GitHub-style links"
+specification = """
+Add `table_of_contents(markdown: str) -> str` to `toc/__init__.py`.
+
+Headings
+- A heading is a line that starts with 1 to 6 `#` characters followed by a space. Its level is the number of `#`
+  characters. Its text is the rest of the line with leading and trailing spaces removed.
+- Lines inside a fenced code block are ignored. A line that starts with three backticks (```) starts or ends a code
+  block, and the fence line itself is ignored. For example a `# comment` inside a code block is not a heading, and
+  heading lines after the closing fence are found again.
+- Lines such as `#no space`, `####### seven` or `   # indented` are not headings.
+
+Visible text
+- Inline code loses its backticks: the heading ``Using `pytest` `` becomes the label `Using pytest`.
+- A Markdown link `[label](address)` becomes its label: the heading `See [the docs](https://example.com)` becomes the
+  label `See the docs`.
+- The visible text is used both for the label in the table of contents and for the anchor.
+
+Anchors (like GitHub)
+- Start with the visible text, put it in lowercase, and keep only Unicode letters, digits, spaces, hyphens and
+  underscores. Remove every other character, including punctuation.
+- Replace every space with `-`. Examples: `Using pytest` becomes `using-pytest`,
+  `See the docs` becomes `see-the-docs`, `Größe und Überblick` becomes `größe-und-überblick`,
+  `C# Tipps!` becomes `c-tipps`, and `A & B` becomes `a--b`.
+- Anchors are unique in the document. If an anchor is already used, try `-1`, then `-2`, and so on until the anchor
+  is unused. Headings `Intro`, `Intro`, `Intro` get the anchors `intro`, `intro-1`, `intro-2`. The base anchor is
+  calculated without a suffix, so a later heading `Intro 1` after those three gets `intro-1-1`.
+
+Output
+- Each heading becomes one line: two spaces for every level below the first, then `- [label](#anchor)`. A level 1
+  heading has no indentation, level 2 has two spaces, level 3 has four spaces, and so on, even when a level is skipped.
+- Lines are joined with a newline and there is no trailing newline. A document without headings returns `""`.
+
+Example: the Markdown
+
+```
+# Title
+## Using `pytest`
+### Extra
+## Title
+```
+
+becomes
+
+```
+- [Title](#title)
+  - [Using pytest](#using-pytest)
+    - [Extra](#extra)
+  - [Title](#title-1)
+```
+
+`headings` and `format_entry` keep working for the cases they already handle.
+"""
+paths = ["toc/**", "tests/**"]
+check = "python -m pytest -q"

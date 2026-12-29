@@ -1,0 +1,52 @@
+title = "Migrate note tags to their own table"
+kind = "feature"
+difficulty = "medium"
+objective = "Add a version 1 to 2 SQLite migration that moves comma-separated note tags into a `note_tags` table without losing data."
+specification = """
+The `notes` package stores notes in SQLite and uses `PRAGMA user_version` for its schema version. Add the migration from
+version 1 to version 2 and update the package to use the new schema.
+
+The version 1 schema is:
+
+```sql
+CREATE TABLE notes (
+    id INTEGER PRIMARY KEY,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    tags TEXT NOT NULL DEFAULT ''
+);
+```
+
+The version 2 schema has no `tags` column in `notes`:
+
+```sql
+CREATE TABLE notes (
+    id INTEGER PRIMARY KEY,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL
+);
+CREATE TABLE note_tags (
+    note_id INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+    tag TEXT NOT NULL,
+    PRIMARY KEY (note_id, tag)
+);
+```
+
+- `SCHEMA_VERSION` in `notes` becomes `2`.
+- `migrate(connection: sqlite3.Connection) -> int` brings the database to the latest version and returns that version.
+  A fresh database at version 0 ends at version 2. If the database is already at version 2, `migrate` changes nothing
+  and returns 2. A database newer than `SCHEMA_VERSION` raises `ValueError`.
+- Moving from version 1 to 2 splits each note's `tags` text on `,`. Spaces around each part are removed, empty parts
+  are ignored, and repeated tags are stored once. Example: `" work , home, , work "` becomes the tags `work` and
+  `home`; an empty `tags` text gives the note no rows in `note_tags`.
+- Every note keeps its `id`, `title` and `body`. No tag may be lost, and no tag may appear twice for the same note.
+- The whole version 1 to 2 migration is one transaction. If any statement fails, `migrate` re-raises the error and the
+  database stays at version 1: the `tags` column and its values are unchanged and no `note_tags` table remains.
+- `add_note(connection, title, body='', tags=()) -> int` stores the new note in `notes` and its tags in `note_tags`.
+  Tags are trimmed, empty tags are ignored, and repeated tags are stored once in the order first seen.
+- `get_note(connection, note_id) -> Note | None` and `list_notes(connection) -> list[Note]` keep working against
+  version 2. `get_note` returns the tags in the order they were first seen. `Note` keeps its fields
+  `id`, `title`, `body` and `tags`.
+"""
+paths = ["notes/**", "tests/**"]
+check = "python -m pytest -q"

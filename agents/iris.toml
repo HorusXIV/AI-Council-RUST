@@ -1,0 +1,5 @@
+role = "junior_reviewer"
+provider = "planet-express"
+model = "dsv41-flash"
+responsibilities = "Review changes against their contract. Report only problems you can point to in the code."
+tools = ["read", "shell"]

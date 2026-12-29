@@ -1,0 +1,40 @@
+title = "Merge configuration layers"
+kind = "feature"
+difficulty = "medium"
+objective = "Merge default settings, a JSON file and prefixed environment variables into one configuration"
+specification = """
+Add `load_config(defaults, file_path=None, environ=None, prefix="APP_") -> dict` to `configlayers` and export it from
+`configlayers/__init__.py`.
+
+- `defaults` is a dictionary of default settings.
+- If `file_path` is not `None`, the JSON object at that path (as returned by `load_file`) is merged over the defaults.
+- If `environ` is `None`, `os.environ` is used; otherwise the given mapping is used. Variables whose names start with
+  `prefix` are applied last as overrides. Variables that do not start with `prefix` are ignored.
+- Merging is recursive for dictionaries: keys that exist only in the earlier layer are kept. Every other value replaces
+  the earlier value completely. In particular, a list replaces a list and is not appended to it.
+- The inputs are not changed. `defaults` and everything inside it stay as they were, and changing the returned
+  dictionary (including nested dictionaries and lists) must not change `defaults`.
+
+Environment variable names after the prefix are split on `__` to form a key path, and each part is converted to lower
+case. For example, `APP_DB__PORT=5432` with the default prefix sets `result["db"]["port"]`. A single part such as
+`APP_NAME=api` sets the top-level key `name`.
+
+The path must already exist after merging the defaults and the file. An unknown path, a path that goes through a value
+that is not a dictionary, or a variable that targets a dictionary section raises `ConfigError` (which is a `ValueError`)
+whose message contains the full environment variable name, for example `APP_DB__USER`. An invalid value for a known
+variable also raises `ConfigError` with the full variable name in the message.
+
+The string value is converted according to the type of the current value (the value from defaults or the file):
+- `bool`: `true`, `yes` or `1` (in any letter case) becomes `True`; `false`, `no` or `0` becomes `False`. Anything else
+  is an error, so `APP_DEBUG=false` gives `False`.
+- `int`: parsed with `int`; `float`: parsed with `float`.
+- `str`: used unchanged.
+- `list`: parsed as JSON and must be a list, for example `APP_TAGS='["a", "b"]'`.
+- Any other type is an error.
+
+For example, with defaults `{"db": {"host": "localhost", "port": 5432}, "tags": ["a"], "debug": False}`, a file
+`{"db": {"port": 6000}, "tags": ["b"]}` and `APP_DB__PORT=7000`, `APP_DEBUG=false`, the result is
+`{"db": {"host": "localhost", "port": 7000}, "tags": ["b"], "debug": False}` and the port is an `int`.
+"""
+paths = ["configlayers/**", "tests/**"]
+check = "python -m pytest -q"

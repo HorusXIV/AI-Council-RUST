@@ -1,0 +1,29 @@
+title = "Keep file names inside the folder"
+kind = "security"
+difficulty = "medium"
+objective = "Make a small file server reject names that point outside its root folder"
+specification = """
+Fix the name handling in `fileserver/store.py`, so that `resolve`, `read` and the matching methods of
+`FileStore` only ever reach files inside the root folder.
+
+`resolve(root, name)` works as follows:
+
+- The root folder is resolved first, so a root that is itself reached through a symbolic link still works.
+- The name is percent-decoded once as UTF-8: `my%20file.txt` means `my file.txt`, and `%2e%2e/x` means `../x`.
+  Percent escapes that are not valid UTF-8 raise `ValueError`.
+- The decoded name must be a relative path of one or more non-empty parts separated by `/`. A name with a
+  leading `/`, an empty part (`a//b` or a trailing `/`), a `.` part or a `..` part raises `ValueError`,
+  even if the resulting path would still be inside the root. Examples that raise: `""`, `"/etc/passwd"`,
+  `"../data-private/secret.txt"`, `"sub/../notes.txt"`, `"./notes.txt"`.
+- The decoded name is joined to the root and resolved, following symbolic links. If the result is not
+  inside the root, for example a symbolic link to a file in `../data-private` or in another folder, raise
+  `ValueError`. A symbolic link that points to a file inside the root is allowed.
+- If the resolved path does not exist, raise `FileNotFoundError`; if it is not a regular file (for example
+  a directory), raise `IsADirectoryError`.
+- Every `ValueError` for a bad name includes the original `name` in its message.
+
+`read` returns the UTF-8 text of the resolved file. `FileStore.resolve` and `FileStore.read` do the same.
+`FileStore.names` stays as it is.
+"""
+paths = ["fileserver/**", "tests/**"]
+check = "python -m pytest -q"

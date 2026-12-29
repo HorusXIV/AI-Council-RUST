@@ -1,0 +1,34 @@
+title = "Split an amount in cents"
+kind = "feature"
+difficulty = "easy"
+objective = "Add a function that splits an amount in cents among people by weights without losing a cent"
+specification = """
+Add `split(cents: int, weights: list[int]) -> list[int]` to `money/__init__.py`. It
+divides an amount of integer cents among people with integer weights and returns one
+integer amount in cents per weight. The sum of the returned amounts is always
+exactly `cents`.
+
+- The amount may be negative, for a refund. For a negative amount, split the
+  absolute value by the rule below and negate every share. For example,
+  `split(-100, [1, 1, 1])` returns `[-34, -33, -33]`.
+- A weight of 0 gets 0 cents and never gets a remaining cent. Weights must not be
+  negative. The weights must be a non-empty list with at least one positive value.
+- Each person first gets `cents * weight // total` cents, where `total` is the sum
+  of the weights, using the absolute value of `cents` for a negative amount. The
+  cents left over are given out one at a time to the people with the largest
+  `cents * weight % total` remainders, from the smallest index to the largest on a
+  tie. For example, `split(100, [1, 1, 1])` returns `[34, 33, 33]`,
+  `split(5, [1, 1, 1])` returns `[2, 2, 1]` and `split(10, [1, 2, 3])` returns
+  `[2, 3, 5]`.
+- Use exact integer arithmetic. Amounts may be larger than a floating point number
+  represents exactly, for example `split(10**18 + 1, [1, 1])` returns
+  `[500000000000000001, 500000000000000000]`.
+- `cents` must be an integer, and every weight must be an integer; a boolean is not
+  an integer. Raise `ValueError` if `cents` or a weight is not an integer, if the
+  weights list is empty, if a weight is negative, or if all weights are 0.
+- The function does not change the weights list.
+
+`parse_amount`, `format_amount` and `sum_amounts` stay as they are.
+"""
+paths = ["money/**", "tests/**"]
+check = "python -m pytest -q"

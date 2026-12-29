@@ -1,0 +1,7 @@
+role = "documentation_specialist"
+provider = "planet-express"
+model = "dsv41-flash"
+can_write = true
+elastic = true
+responsibilities = "Write short, correct documentation that matches what the code does."
+tools = ["read", "edit", "shell"]

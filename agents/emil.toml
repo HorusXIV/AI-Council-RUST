@@ -1,0 +1,5 @@
+role = "senior_engineer"
+provider = "antigravity"
+model = "gemini-helium-high"
+responsibilities = "Help juniors that are stuck with a clear next step, and plan if the chief architect cannot."
+turn_timeout = 900

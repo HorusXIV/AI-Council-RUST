@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AI-Council</title>
+  <link rel="icon" href="icon.svg">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header>
+    <h1>AI-Council</h1>
+    <p id="office" aria-live="polite">Loading …</p>
+    <div id="controls"></div>
+  </header>
+  <main>
+    <section id="needs" aria-label="Needs you"></section>
+    <section id="jobs" aria-label="Jobs"></section>
+    <div class="columns">
+      <section class="panel" aria-labelledby="h-tasks">
+        <h2 id="h-tasks">Tasks</h2>
+        <div class="switches">
+          <label><input type="checkbox" id="show-ended"> Finished</label>
+          <label><input type="checkbox" id="show-internal"> Reviews and replies</label>
+        </div>
+        <div id="tasks"></div>
+      </section>
+      <section class="panel" aria-labelledby="h-workers">
+        <h2 id="h-workers">Workers</h2>
+        <div id="workers"></div>
+      </section>
+    </div>
+    <section class="panel" aria-labelledby="h-service">
+      <h2 id="h-service">Models</h2>
+      <div id="charts"></div>
+      <div id="providers"></div>
+    </section>
+    <div class="columns even">
+      <section class="panel" aria-labelledby="h-messages">
+        <h2 id="h-messages">Messages</h2>
+        <div id="messages" class="scroll" tabindex="0"></div>
+      </section>
+      <section class="panel" aria-labelledby="h-events">
+        <h2 id="h-events">Activity</h2>
+        <div id="events" class="scroll" tabindex="0"></div>
+      </section>
+    </div>
+  </main>
+  <dialog id="detail" aria-label="Task"></dialog>
+  <p id="notice" role="status" hidden></p>
+</body>
+</html>

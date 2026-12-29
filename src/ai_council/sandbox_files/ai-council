@@ -1,0 +1,71 @@
+#!/usr/bin/python3 -I
+"""The office, as seen by an agent. Sends one JSON request to the orchestrator and prints the answer.
+
+The orchestrator knows who is asking from the socket, so nothing here can claim another identity.
+"""
+
+import argparse
+import json
+import socket
+import sys
+
+SOCKET = "/run/council/office.sock"
+TYPES = ["question", "finding", "blocker", "decision", "review_request", "handoff", "answer"]
+
+
+def ask(request):
+    with socket.socket(socket.AF_UNIX) as s:
+        s.connect(SOCKET)
+        s.sendall(json.dumps(request).encode() + b"\n")
+        answer = b""
+        while chunk := s.recv(65536):
+            answer += chunk
+    reply = json.loads(answer)
+    print(reply["text"])
+    sys.exit(0 if reply["ok"] else 1)
+
+
+def main():
+    p = argparse.ArgumentParser(prog="ai-council", description="Talk to your colleagues in the office.")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    msg = sub.add_parser("msg", help="messages").add_subparsers(dest="action", required=True)
+    send = msg.add_parser("send", help="write to a colleague, to role:<role> or to human")
+    send.add_argument("--to", required=True)
+    send.add_argument("--type", choices=TYPES, default="question")
+    send.add_argument("--reply-to", metavar="ID")
+    send.add_argument("--ref", action="append", default=[], help="file:line, commit or test; repeat for several")
+    send.add_argument("--observed", action="store_true", help="you ran or read it yourself (needs --ref)")
+    send.add_argument("--urgent", action="store_true")
+    send.add_argument("--wait", action="store_true", help="you cannot go on without the answer; then end your turn")
+    send.add_argument("body", help="the message, or - to read it from standard input")
+    read = msg.add_parser("read", help="your unread messages")
+    read.add_argument("--all", action="store_true")
+    ack = msg.add_parser("ack", help="confirm a message")
+    ack.add_argument("id")
+    msg.add_parser("thread", help="all messages about your task")
+
+    review = sub.add_parser("ask-review", help="ask a reviewer to look at your work so far")
+    review.add_argument("body")
+
+    dec = sub.add_parser("decisions", help="list the decisions of the project, or record one")
+    dec.add_argument("--add", metavar="TITLE")
+    dec.add_argument("body", nargs="?", default="")
+
+    task = sub.add_parser("task", help="delegated work").add_subparsers(dest="action", required=True)
+    submit = task.add_parser("submit", help="hand an independent part of your task to a colleague")
+    submit.add_argument("--role", default="junior_developer")
+    submit.add_argument("--path", action="append", default=[], help="what it may change; repeat for several")
+    submit.add_argument("--check", action="append", default=[], help="command that must succeed")
+    submit.add_argument("--spec", default="", help="details, or - to read them from standard input")
+    submit.add_argument("--wait", action="store_true", help="you need the result to go on; then end your turn")
+    submit.add_argument("objective")
+
+    a = vars(p.parse_args())
+    for field in ("body", "spec"):
+        if a.get(field) == "-":
+            a[field] = sys.stdin.read()
+    ask(a)
+
+
+main()

@@ -1,0 +1,24 @@
+title = "Order tasks by dependencies"
+kind = "feature"
+difficulty = "medium"
+objective = "Add a stable topological ordering of tasks to a small task-list package."
+specification = """
+Add `order(tasks: Iterable[Task]) -> list[str]` to the `taskorder` package, importable as `from taskorder import order`.
+
+- Each `Task` has a `name` and a tuple `depends_on` of task names that must come before it.
+- The result contains every task name exactly once and puts every dependency before the tasks that depend on it.
+- The order among independent tasks stays as given: repeatedly take the first task in the input order whose dependencies
+  have all been placed. Example: tasks in the input order `a` (depends on `c`), `b`, `c` give `["b", "c", "a"]`.
+- An unknown dependency raises `ValueError` with a message that contains the name of the task and the name of the
+  unknown dependency. Example: `Task("build", ("fetch",))` gives a message containing `build` and `fetch`.
+- A dependency cycle raises `ValueError` with a message of the form `cycle: a -> b -> c`. Each task in the cycle
+  appears once, starting with the task in the cycle that comes first in the input order, and each task depends on the
+  next, with the last depending on the first. Tasks outside the cycle are not named. A task that depends on itself
+  gives `cycle: a`. Example: input `a` depends on `b`, `b` depends on `c`, `c` depends on `a` gives
+  `cycle: a -> b -> c`. If there are several cycles, name any one of them.
+- Chains of several thousand tasks work without a recursion error.
+
+`Task`, `parse_tasks` and `format_tasks` stay as they are.
+"""
+paths = ["taskorder/**", "tests/**"]
+check = "python -m pytest -q"
