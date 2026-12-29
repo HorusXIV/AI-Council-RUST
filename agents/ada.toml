@@ -1,0 +1,6 @@
+role = "junior_developer"
+provider = "planet-express"
+model = "dsv41-flash"
+can_write = true
+responsibilities = "Implement well-specified changes. Keep the change small and follow the style of the surrounding code."
+tools = ["read", "edit", "shell"]

@@ -1,0 +1,26 @@
+title = "Speed up the order lookup"
+kind = "performance"
+difficulty = "medium"
+objective = "Make matching orders with payments fast without changing the result"
+specification = """
+`matching/__init__.py` has `find_pairs(orders, payments)`. Orders are dictionaries with `"id"` and `"amount"`,
+payments are dictionaries with `"order_id"` and `"amount"`. A payment belongs to an order when both values are equal.
+
+`find_pairs` must return the same list as it does now, but it has to finish with 20,000 orders and 20,000 payments in
+under 5 seconds. The result is a list of `(order, payment)` tuples of the original dictionaries:
+
+- The pairs are ordered by the position of the order in `orders`, and for the same order by the position of the
+  payment in `payments`.
+- Duplicates are kept. If an order matches two payments, both pairs appear. If two equal orders exist, each of them
+  matches each matching payment, so there are four pairs for two such orders and two such payments.
+- Orders or payments without a partner produce no pair.
+- The input lists and dictionaries are not changed.
+
+Examples: for `orders = [{"id": 1, "amount": 5}, {"id": 2, "amount": 5}]` and
+`payments = [{"order_id": 2, "amount": 5}, {"order_id": 1, "amount": 4}, {"order_id": 1, "amount": 5}]`,
+`find_pairs` returns `[(orders[0], payments[2]), (orders[1], payments[0])]`.
+
+`matches` and `unmatched_orders` keep their current behaviour.
+"""
+paths = ["matching/**", "tests/**"]
+check = "python -m pytest -q"

@@ -1,0 +1,107 @@
+# Defaults. Put personal changes into config/local.toml, which is not committed.
+
+mode = "automatic"   # of jobs that are started without `--mode`
+
+# You give the office only what the terms of Planet Express allow: academic, research or educational work without personal
+# data. With false, nothing is sent there.
+fhnw_allowed = true
+
+# Who reviews a change that passed its checks, by its risk: nobody, a peer or a premium agent. Changes of high risk always
+# need a premium one. `advice`: a senior agent helps a junior that is stuck. `accept`: you accept changes of high risk.
+#
+# If an agent is stuck for good, `rescues` says how often senior agents write the change themselves after the advice, and
+# `restarts` how often a colleague starts over if no senior agent may see the project. `rounds`: how often a peer may
+# send a change back, before a senior agent decides whether it is right. `alone`: if a review is impossible, the next best
+# one counts, and in the end the checks; otherwise you are asked. `plan`: an architect splits an objective into tasks.
+
+# The office works on its own as long as it can. The report says what it decided without you.
+[modes.automatic]
+low = "none"
+medium = "peer"
+advice = true
+accept = false
+rescues = 2
+restarts = 2
+rounds = 1
+alone = true
+plan = true
+
+[modes.economy]
+low = "none"
+medium = "peer"
+advice = false
+accept = false
+
+[modes.balanced]
+low = "none"
+medium = "peer"
+advice = true
+accept = false
+
+[modes.quality]
+low = "peer"
+medium = "premium"
+advice = true
+accept = true
+
+# From where agents and checks may download dependencies. Nothing else of the internet can be reached from a sandbox, and
+# only downloads are passed on. Do not add a host at which everybody can see who asked for what, such as github.com, or
+# one that asks others in turn, such as proxy.golang.org: code could be carried away in the addresses.
+[packages]
+enabled = true
+hosts = [
+  "index.crates.io", "static.crates.io",                                         # Rust
+  "pypi.org", "files.pythonhosted.org",                                          # Python
+  "hackage.haskell.org",                                                         # Haskell
+  "repo.maven.apache.org", "plugins.gradle.org", "plugins-artifacts.gradle.org", # Java
+  "registry.npmjs.org",                                                          # JavaScript
+]
+
+[concurrency]
+requests = 8   # to a model at the same time, always allowed; more as long as the tokens per second hold up
+builds = 4     # checks at the same time
+
+[computer]
+keep_awake = true   # it does not fall asleep by itself while agents work, unless it runs on battery
+keep_days = 14   # then the clones of finished jobs are removed, but never a result that was not delivered yet
+
+[providers.planet-express]
+kind = "opencode"
+reach = "fhnw"
+base_url = "https://www.cs.technik.fhnw.ch/planet-express/v1"
+api_key_file = "~/.config/opencode/secrets/planet-express.key"
+models = ["dsv41-flash"]
+ocr = "glm-ocr"   # reads scanned pages for `ai-council read`
+# No max_turns: agents are multiplied as needed (ben, ben-2, ben-3, ...), see docs/adr/0007.
+
+# The premium subscriptions. They only see projects with `--data external_allowed`, get text and answer in writing: no
+# tools, no access to files or the repository, see docs/adr/0009. Log the office in with `ai-council login claude` and
+# switch it on in config/local.toml:
+#   [providers.claude]
+#   enabled = true
+
+[providers.claude]
+kind = "claude"
+reach = "external"
+enabled = false
+max_per_day = 25   # turns in 24 hours, so that your own work has something left
+
+[providers.codex]
+kind = "codex"
+reach = "external"
+enabled = false
+max_per_day = 25
+
+[providers.antigravity]   # Gemini, with a Google subscription
+kind = "antigravity"
+reach = "external"
+enabled = false
+max_per_day = 25
+
+[github]   # for projects with `--data external_allowed`; `run --github` and `--copilot` decide for a single job
+enabled = false   # results become pull requests with agents as authors; without it, no agent appears in git at all
+copilot = false   # Copilot reviews them before a senior agent decides
+review_effort = "lite"   # of Copilot: lite, balanced (costs about six times as much) or max
+
+[web]
+port = 8765   # on this computer only

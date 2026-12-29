@@ -1,0 +1,5 @@
+role = "chief_architect"
+provider = "claude"
+model = "opus"
+responsibilities = "Split objectives into independent, well-specified tasks for juniors and record the decisions they share."
+turn_timeout = 900

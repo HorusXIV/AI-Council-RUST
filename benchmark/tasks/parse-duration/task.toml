@@ -1,0 +1,17 @@
+title = "Parse durations"
+kind = "feature"
+difficulty = "easy"
+objective = "Add a function that turns texts such as '1h 30m' into seconds"
+specification = """
+Add `parse(text: str) -> int` to `durations/__init__.py`. It returns the number of seconds.
+
+- Units are `d`, `h`, `m` and `s`, in upper or lower case. A number without a unit is seconds.
+- Several parts are added up, with or without spaces between them: `1h30m` and `1h 30m` are both 5400.
+- The parts have to go from the largest to the smallest unit, and each unit may appear once.
+- Anything else raises `ValueError` with the text in the message: an empty text, unknown units, negative numbers,
+  decimals, a wrong order or a unit that appears twice.
+
+`format_seconds` stays as it is.
+"""
+paths = ["durations/**", "tests/**"]
+check = "python -m pytest -q"

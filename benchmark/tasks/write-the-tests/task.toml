@@ -1,0 +1,33 @@
+title = "Write shopping cart tests"
+kind = "tests"
+difficulty = "hard"
+objective = "Write a pytest suite in tests/test_cart.py that checks every rule of the shopping cart module"
+specification = """
+`cart/__init__.py` is a finished shopping cart module without tests. Write `tests/test_cart.py` for it and do not
+change the module.
+
+Money amounts are `Decimal` values in euros. `round_money(amount)` rounds to two decimal places with halves away from
+zero, so `0.005` becomes `0.01` and `0.015` becomes `0.02`.
+
+- `Item(name, price, quantity=1)` holds a name, a `Decimal` price and an integer quantity.
+- `Cart(tax_rate=Decimal("0.10"))` starts empty with the given tax rate. A negative tax rate raises `ValueError`.
+- `Cart.add(item)` adds an item. A quantity of zero or less, or a negative price, raises `ValueError`. If an item with
+  the same name is already in the cart, its existing line gets the new price and its quantity is increased by the new
+  quantity; no second line is added.
+- `Cart.remove(name)` removes the line with that name. An unknown name raises `KeyError`.
+- `Cart.subtotal()` is the rounded sum of `price * quantity` over all lines.
+- `Cart.apply_discount(percent)` sets a discount percentage as a `Decimal` from `0` to `50` inclusive. A value outside
+  that range raises `ValueError`. The default is `0`.
+- `Cart.discount()` is `round_money(subtotal * percent / 100)`, where `percent` is the chosen percentage plus 5 if the
+  subtotal is at least `100`, and the total percentage is capped at `50`. Examples: subtotal `100.00` with no chosen
+  discount gives `5.00`; subtotal `99.99` with no chosen discount gives `0.00`; subtotal `100.00` with a chosen discount
+  of `48` has an effective percentage of `50` and gives `50.00`; subtotal `0.05` with a chosen discount of `10` gives
+  `0.01`.
+- `Cart.tax()` is `round_money((subtotal - discount) * tax_rate)`. For example, subtotal `100.00` with no chosen
+  discount and the default tax rate gives discount `5.00` and tax `9.50`.
+- `Cart.total()` is `subtotal - discount + tax`, for example `104.50` in that same case.
+
+Write the tests in `tests/test_cart.py`.
+"""
+paths = ["tests/**"]
+check = "python -m pytest -q"

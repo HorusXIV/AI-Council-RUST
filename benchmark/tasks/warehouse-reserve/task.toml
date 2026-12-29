@@ -1,0 +1,65 @@
+title = "Reserve stock in the warehouse"
+kind = "feature"
+difficulty = "hard"
+objective = "Add timed, all-or-nothing reservations to the warehouse service without breaking existing behaviour"
+specification = """
+The package `warehouse/` has four modules: `stock.py`, `orders.py`, `prices.py` and `service.py`. Existing public
+classes and methods keep working as before.
+
+Add a frozen dataclass `Reservation` to `warehouse/orders.py` with these fields:
+
+- `id: int`
+- `orders: tuple[Order, ...]`
+- `expires_at: int`
+
+Extend `WarehouseService` in `warehouse/service.py` with these methods:
+
+- `reserve(orders, now, ttl) -> Reservation`
+  - `orders` is a sequence of `Order` objects. It must contain at least one order, `ttl` must be positive, and every
+    order amount must be positive. Otherwise raise `ValueError` and reserve nothing.
+  - The reservation expires at `now + ttl`, so `expires_at` is that value.
+  - If the same article appears in several orders, add up their amounts.
+  - Reserve every order at once. If any article needs more than is currently available, raise `ValueError` and reserve
+    nothing. An order for an article without stock is such a case.
+  - On success return a `Reservation` whose `orders` is the given orders in the same order as a tuple. Reservation
+    ids are positive integers that start at 1 for a service and increase by 1 for each successful reservation. A
+    failed reservation does not use an id, and an id is never reused after a release or expiry.
+
+- `release(reservation_id) -> None`
+  - Free the amounts of that active reservation so they become available again.
+  - Raise `KeyError` if the id is unknown, already released or already expired.
+
+- `expire(now) -> list[int]`
+  - Expire every active reservation with `expires_at <= now`, freeing its amounts.
+  - Return the ids of the reservations that expired in this call, in increasing order. Calling it again with the same
+    `now` returns an empty list. A reservation with `expires_at > now` stays active.
+
+- `available(article) -> int`
+  - Return the amount on hand minus the amounts reserved by active reservations for that article.
+  - A reservation stays active until it is released or removed by `expire(now)`.
+
+- `buy(order) -> int` keeps returning the price in cents and taking the ordered amount. It may only take articles that
+  are available, so it raises `ValueError` when the available amount is too small. This does not change the
+  reservation.
+
+Reservations do not depend on the real clock: all times are the integers that callers pass as `now`.
+
+Example:
+
+```
+service.add_stock("pen", 10)
+service.add_stock("book", 1)
+first = service.reserve([Order("pen", 4), Order("book", 1)], now=100, ttl=30)
+service.available("pen") == 6
+first.expires_at == 130
+service.expire(129) == []
+service.expire(130) == [first.id]
+service.available("pen") == 10
+```
+
+Reserving `[Order("pen", 4), Order("pen", 3)]` takes 7 pens in total. If pens are short, neither article of a
+reservation is taken, and `service.available(...)` stays the same for every article. Releasing a reservation or
+expiring it once frees its amounts exactly once.
+"""
+paths = ["warehouse/**", "tests/**"]
+check = "python -m pytest -q"

@@ -1,0 +1,34 @@
+title = "Add a TTL cache"
+kind = "feature"
+difficulty = "medium"
+objective = "Add a size-limited least-recently-used cache whose entries expire after a time to live"
+specification = """
+Add `TTLCache` to `ttlcache` and export it from `ttlcache/__init__.py`. `Cache` stays as it is.
+
+`TTLCache(max_size, ttl, clock)`:
+- `max_size` is an `int` that must be at least 1; `ttl` is a positive number of seconds.
+- `clock` is a function returning the current time in seconds. All time checks use it, never a real clock.
+- A `ttl` that is not positive or a `max_size` below 1 raises `ValueError`.
+
+Methods:
+- `set(key, value)` stores `value` for `key`. An entry set at time `t` expires at `t + ttl`: it is alive while
+  `clock() < t + ttl` and expired when `clock() >= t + ttl`. Setting an existing key replaces its value, resets its
+  expiry time and makes it the most recently used key. Setting a key that is already present is not an error.
+- `get(key, default=None)` returns the value if the key is alive and moves it to the most recently used position.
+  A stored `None` is a normal value. A missing or expired key returns `default`; an expired entry is removed.
+- `delete(key)` removes the key if present and does nothing otherwise. `clear()` removes all entries.
+- `len(cache)` returns the number of alive entries and removes expired ones. `cache.keys()` returns the alive keys
+  from least recently used to most recently used and removes expired ones. `key in cache` is true only for an alive
+  key and does not count as a use.
+- `keys`, `len`, `get` and `in` remove expired entries when they meet them.
+
+When adding a new key while the cache has `max_size` entries, expired entries are removed first. Only if the cache
+is still full is the least recently used entry removed. Reading a key counts as a use; `in` does not. Reading an
+entry does not extend its lifetime.
+
+Example: with `max_size=2` and `ttl=10`, setting `a` at time 0, `b` at time 1 and getting `a` at time 5 makes `b`
+the least recently used. At time 10, `a` is expired but `b` is alive until time 11. Setting `c` at time 10 removes
+`a` and keeps `b`; `get("b")` returns its value.
+"""
+paths = ["ttlcache/**", "tests/**"]
+check = "python -m pytest -q"

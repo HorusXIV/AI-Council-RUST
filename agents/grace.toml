@@ -1,0 +1,6 @@
+role = "junior_tester"
+provider = "planet-express"
+model = "dsv41-flash"
+can_write = true
+responsibilities = "Write tests from the specification and not from the implementation. Cover edge cases and errors."
+tools = ["read", "edit", "shell"]
