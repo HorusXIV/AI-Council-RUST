@@ -1,1 +1,6 @@
 /target
+/state/
+/.worktrees/
+/artifacts/
+/.cache/
+/config/local.toml
