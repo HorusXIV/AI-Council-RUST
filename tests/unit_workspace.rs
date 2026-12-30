@@ -1777,3 +1777,126 @@ async fn test_a_non_utf8_path_is_refused_as_unprintable() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn test_distinct_unprintable_paths_keep_their_own_violation() {
+    local(async {
+        let _serial = serial().await;
+        ensure_person();
+        let tmp = tempfile::tempdir().unwrap();
+        let source = make_source(tmp.path()).await;
+        let ws = make_ws(tmp.path(), &source).await;
+        let tree = ws.open("j", "t").await.unwrap();
+        fs::write(tree.join(OsString::from_vec(b"x\xff.py".to_vec())), "x").unwrap();
+        fs::write(tree.join(OsString::from_vec(b"x\xfe.py".to_vec())), "x").unwrap();
+        let (commit, changes, violations, _) = ws
+            .capture("j", "t", &contract(), |_| "m".to_string(), None)
+            .await
+            .unwrap();
+        assert!(commit.is_none());
+        assert_eq!(change_paths(&changes).len(), 2);
+        let mut paths = violation_paths(&violations);
+        paths.sort();
+        assert_eq!(paths, ["'x\\udcfe.py'", "'x\\udcff.py'"]);
+        assert!(
+            violations
+                .iter()
+                .all(|violation| violation.rule == "unprintable characters in the path")
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_a_cancelled_merge_removes_its_scratch_worktree() {
+    local(async {
+        let _serial = serial().await;
+        ensure_person();
+        let tmp = tempfile::tempdir().unwrap();
+        let source = make_source(tmp.path()).await;
+        let mut ws = make_ws(tmp.path(), &source).await;
+        let tree = ws.open("j", "t").await.unwrap();
+        fs::write(tree.join("app.py"), "x = 2\n").unwrap();
+        let (commit, ..) = ws
+            .capture("j", "t", &contract(), |_| "change".to_string(), None)
+            .await
+            .unwrap();
+        let commit = commit.unwrap();
+        let name = format!("merge-{}", &commit[..commit.len().min(16)]);
+        let scratch = ws.tree("j", &name);
+        let admin = ws.repo("j").join("worktrees").join(&name);
+        let root = ws.root.clone();
+        let hook_root = root.clone();
+        let touch = format!("touch {}", root.join("merge-done").display());
+        let alias = format!("alias.slow=!sleep 0.4; {touch}");
+        ws.git_hook = Some(hook(move |args, cwd, ok, author| {
+            let refs = arg_texts(&args);
+            if refs.first().map(String::as_str) == Some("merge") {
+                let root = hook_root.clone();
+                let alias = alias.clone();
+                Box::pin(async move {
+                    git_raw_command(&["-c", &alias, "slow"], &root, None, None).await?;
+                    real_future(args, cwd, ok, author).await
+                })
+            } else {
+                real_hook(args, cwd, ok, author)
+            }
+        }));
+        for attempt in 0..2 {
+            let _ = fs::remove_file(root.join("merge-done"));
+            let timed = tokio::time::timeout(
+                Duration::from_millis(100),
+                ws.try_merge("j", &commit, "merge"),
+            )
+            .await;
+            assert!(timed.is_err(), "attempt {attempt}");
+            assert!(scratch.exists(), "cleanup waits for the running git");
+            let mut waited = 0;
+            while (!root.join("merge-done").exists() || scratch.exists() || admin.exists())
+                && waited < 250
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                waited += 1;
+            }
+            assert!(root.join("merge-done").exists());
+            assert!(!scratch.exists(), "attempt {attempt}: scratch worktree left behind");
+            assert!(!admin.exists(), "attempt {attempt}: worktree admin left behind");
+        }
+        ws.git_hook = None;
+        let result = ws.try_merge("j", &commit, "merge").await.unwrap();
+        assert_ne!(result.new, result.old);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_distinct_unprintable_names_of_key_files_are_both_reported() {
+    local(async {
+        let _serial = serial().await;
+        ensure_person();
+        let tmp = tempfile::tempdir().unwrap();
+        let source = make_source(tmp.path()).await;
+        let ws = make_ws(tmp.path(), &source).await;
+        let base = ws.head("j", None).await.unwrap();
+        let key = key();
+        let tree = ws.open("j", "t").await.unwrap();
+        for byte in [0xffu8, 0xfe] {
+            let mut name = key.as_bytes().to_vec();
+            name.push(byte);
+            name.extend_from_slice(b".txt");
+            fs::write(tree.join(OsString::from_vec(name)), "harmless\n").unwrap();
+        }
+        sh(&tree, &["add", "-A"]);
+        sh(&tree, &["commit", "-qm", "keys"]);
+        let head = ws.head("j", Some("t")).await.unwrap();
+        let found = ws.keys("j", &base, &head).await.unwrap();
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(
+            found
+                .iter()
+                .all(|path| path.starts_with("[key removed]") && path.ends_with(".txt")),
+            "{found:?}"
+        );
+    })
+    .await;
+}

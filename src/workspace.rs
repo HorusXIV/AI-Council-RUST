@@ -25,7 +25,8 @@ use tokio::sync::OwnedMutexGuard;
 use crate::compat;
 use crate::models::{Author, TaskContract, Violation};
 use crate::security::protected::{
-    CACHES, Change, GITLINK, MAX_FILE_SIZE, NOTHING, SECRET_FILES, SYMLINK, check_changes, has_key,
+    CACHES, Change, GITLINK, MAX_CHANGED_FILES, MAX_FILE_SIZE, NOTHING, SECRET_FILES, SYMLINK,
+    check_changes, has_key,
     matches, redact, scan_worktree,
 };
 
@@ -517,6 +518,68 @@ impl Drop for KillOnDrop {
         if let Some(pid) = self.pid.take() {
             let _ = nix::sys::signal::killpg(pid, nix::sys::signal::Signal::SIGKILL);
         }
+    }
+}
+
+struct WorktreeCleanup {
+    lock: Arc<tokio::sync::Mutex<()>>,
+    path: PathBuf,
+    repo: PathBuf,
+    git_hook: Option<GitHook>,
+    armed: bool,
+}
+
+impl WorktreeCleanup {
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for WorktreeCleanup {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let lock = self.lock.clone();
+        let path = self.path.clone();
+        let repo = self.repo.clone();
+        let git_hook = self.git_hook.clone();
+        if let Ok(guard) = lock.clone().try_lock_owned() {
+            remove_tree_ignore_errors(&path);
+            if let Some(name) = path.file_name() {
+                remove_tree_ignore_errors(&repo.join("worktrees").join(name));
+            }
+            tokio::task::spawn_local(async move {
+                let _guard = guard;
+                prune_worktree(repo, git_hook).await;
+            });
+        } else {
+            tokio::task::spawn_local(async move {
+                let _guard = lock.lock_owned().await;
+                let remove_path = path.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    remove_tree_ignore_errors(&remove_path)
+                })
+                .await;
+                if let Some(name) = path.file_name() {
+                    remove_tree_ignore_errors(&repo.join("worktrees").join(name));
+                }
+                prune_worktree(repo, git_hook).await;
+            });
+        }
+    }
+}
+
+async fn prune_worktree(repo: PathBuf, git_hook: Option<GitHook>) {
+    let args = vec![
+        prefixed_arg(b"--git-dir=", repo.as_os_str()),
+        raw_arg("worktree"),
+        raw_arg("prune"),
+    ];
+    if let Some(hook) = git_hook {
+        let _ = hook(args, repo.clone(), vec![0], None).await;
+    } else {
+        let _ = git_raw(args, &repo, &[0], None).await;
     }
 }
 
@@ -1130,31 +1193,40 @@ impl Workspaces {
             let place = Place::Cwd(self, path.clone());
             let raw_changes = self.changes(&place, &start, &tree).await?;
             let changes: Vec<Change> = raw_changes.iter().map(RawChange::as_change).collect();
-            let mut checked_changes: Vec<Change> = Vec::with_capacity(raw_changes.len());
-            let mut path_fixes: Vec<(String, String, String, String)> = Vec::new();
+            let mut violations: Vec<Violation> = Vec::new();
+            if changes.len() > MAX_CHANGED_FILES {
+                violations.push(Violation {
+                    path: String::new(),
+                    rule: format!(
+                        "{} changed files, more than {}",
+                        changes.len(),
+                        MAX_CHANGED_FILES
+                    ),
+                });
+            }
+            let mut needs_review = false;
             for raw in &raw_changes {
-                if std::str::from_utf8(&raw.path).is_ok() {
-                    checked_changes.push(raw.as_change());
+                let (mut found, review) = if std::str::from_utf8(&raw.path).is_ok() {
+                    let change = raw.as_change();
+                    check_changes(std::slice::from_ref(&change), contract)
                 } else {
                     let checkable = check_path_text(&raw.path);
                     let check_repr = compat::repr_str(&checkable);
                     let raw_repr = python_path_repr(&raw.path);
                     let lossy = path_text(&raw.path);
-                    path_fixes.push((checkable.clone(), check_repr, raw_repr, lossy));
-                    checked_changes.push(raw.as_change_with_path(checkable));
-                }
-            }
-            let (mut violations, needs_review) = check_changes(&checked_changes, contract);
-            if !path_fixes.is_empty() {
-                for violation in &mut violations {
-                    for (checkable, check_repr, raw_repr, lossy) in &path_fixes {
-                        if violation.path == *check_repr {
+                    let checked = raw.as_change_with_path(checkable.clone());
+                    let (mut found, review) = check_changes(std::slice::from_ref(&checked), contract);
+                    for violation in &mut found {
+                        if violation.path == check_repr {
                             violation.path = raw_repr.clone();
-                        } else if violation.path == *checkable {
+                        } else if violation.path == checkable {
                             violation.path = lossy.clone();
                         }
                     }
-                }
+                    (found, review)
+                };
+                violations.append(&mut found);
+                needs_review |= review;
             }
             if violations.is_empty() {
                 violations = self.keys_in_changes(&path, &raw_changes).await?;
@@ -1589,7 +1661,7 @@ impl Workspaces {
     pub async fn keys(&self, job_id: &str, base: &str, head: &str) -> Result<Vec<String>, GitError> {
         let place = Place::Bare(self, job_id.to_string());
         let mut found: Vec<String> = Vec::new();
-        let mut found_set: HashSet<String> = HashSet::new();
+        let mut found_set: HashSet<Vec<u8>> = HashSet::new();
         let mut seen: HashSet<(Vec<u8>, String, String)> = HashSet::new();
         let range = format!("{base}..{head}");
         let listing = place.text(&["rev-list", "--reverse", &range]).await?;
@@ -1604,7 +1676,7 @@ impl Workspaces {
                 .await?;
             if redact(&about) != about {
                 let key = format!("commit {}", &commit[..commit.len().min(10)]);
-                if found_set.insert(key.clone()) {
+                if found_set.insert(key.as_bytes().to_vec()) {
                     found.push(key);
                 }
             }
@@ -1624,7 +1696,16 @@ impl Workspaces {
                     if why == TOO_LARGE {
                         key.push_str(" (too large to look into)");
                     }
-                    if found_set.insert(key.clone()) {
+                    let identity = if std::str::from_utf8(&change.path).is_err() {
+                        let mut raw = vec![0u8];
+                        raw.extend_from_slice(&change.path);
+                        raw.extend_from_slice(b"\0");
+                        raw.extend_from_slice(why.as_bytes());
+                        raw
+                    } else {
+                        key.as_bytes().to_vec()
+                    };
+                    if found_set.insert(identity) {
                         found.push(key);
                     }
                 }
@@ -1659,7 +1740,14 @@ impl Workspaces {
         let old = self.head(job_id, None).await?;
         let name = format!("merge-{}", &commit[..commit.len().min(16)]);
         let path = self.checkout(job_id, &name, &old).await?;
-        let outcome: Result<Merge, GitError> = async {
+        let mut cleanup = WorktreeCleanup {
+            lock: self.lock_for(job_id),
+            path: path.clone(),
+            repo: self.repo(job_id),
+            git_hook: self.git_hook.clone(),
+            armed: true,
+        };
+        let work = self.with_job(job_id, async move {
             let base = self
                 .run_git_text(
                     os_args(&["merge-base", &old, commit]),
@@ -1737,9 +1825,10 @@ impl Workspaces {
                 untested: base != old,
                 too_big,
             })
-        }
-        .await;
+        });
+        let outcome: Result<Merge, GitError> = work.await;
         let removed = self.remove(job_id, &name).await;
+        cleanup.disarm();
         removed?;
         outcome
     }
