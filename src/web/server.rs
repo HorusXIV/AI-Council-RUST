@@ -29,6 +29,7 @@ use hyper::service::service_fn;
 use hyper::{Method, Request, Response};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use serde_json::{Value, json};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio_util::sync::CancellationToken;
 
 use crate::compat;
@@ -44,6 +45,9 @@ use crate::web::data::{self, DataError};
 
 pub const NAME: &str = "AI-Council";
 pub static STATIC: LazyLock<PathBuf> = LazyLock::new(|| crate::package_dir().join("web").join("static"));
+pub const STATIC_NAMES: [&str; 8] = [
+    "app.js", "chart.js", "el.js", "icon.svg", "index.html", "logic.js", "style.css", "view.js",
+];
 pub const ACTIONS: &[&str] = &["pause", "resume", "stop", "approve", "reject", "retry", "cancel"];
 pub const NEEDS_ID: &[&str] = &["approve", "reject", "retry", "cancel"];
 pub const MAX_BODY: usize = 64_000;
@@ -61,6 +65,7 @@ pub const HEADERS: [(&str, &str); 4] = [
 ];
 
 const TIMEOUT_SECS: u64 = 60;
+const MAX_HEADER_SIZE: usize = 65_536;
 
 #[derive(Debug, thiserror::Error)]
 #[error("{reason}")]
@@ -81,7 +86,22 @@ impl Refused {
 /// The same after every start, so that a bookmark stays valid.
 pub fn access_key(settings: &Settings) -> Result<String, io::Error> {
     let path = settings.root.join("state").join("web.key");
-    if !path.exists() {
+    loop {
+        match fs::read_to_string(&path) {
+            Ok(text) => {
+                let key = text.trim();
+                if !key.is_empty() {
+                    return Ok(key.to_string());
+                }
+                match fs::remove_file(&path) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
         let draft = path.with_file_name(format!("web.key.{}", std::process::id()));
         let mut options = OpenOptions::new();
         options.write(true).create(true).truncate(true).mode(0o600);
@@ -91,15 +111,15 @@ pub fn access_key(settings: &Settings) -> Result<String, io::Error> {
         let token = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(random);
         file.write_all(token.as_bytes())?;
         drop(file);
-        match fs::hard_link(&draft, &path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error),
-        }
-        fs::remove_file(&draft)?;
+        let linked = match fs::hard_link(&draft, &path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+            Err(error) => Err(error),
+        };
+        let removed = fs::remove_file(&draft);
+        linked?;
+        removed?;
     }
-    let text = fs::read_to_string(&path)?;
-    Ok(text.trim().to_string())
 }
 
 /// The key stands behind the #, a part that browsers never send. The page adds it to its own requests in a header.
@@ -277,6 +297,96 @@ impl Drop for Page {
     }
 }
 
+struct TimedIo {
+    inner: tokio::net::TcpStream,
+    write_armed: bool,
+    write_timeout: Pin<Box<tokio::time::Sleep>>,
+}
+
+impl TimedIo {
+    fn new(inner: tokio::net::TcpStream) -> TimedIo {
+        TimedIo {
+            inner,
+            write_armed: false,
+            write_timeout: Box::pin(tokio::time::sleep(Duration::from_secs(TIMEOUT_SECS))),
+        }
+    }
+
+    fn poll_with_timeout<T>(
+        &mut self,
+        cx: &mut Context<'_>,
+        result: Poll<io::Result<T>>,
+    ) -> Poll<io::Result<T>> {
+        match result {
+            Poll::Ready(result) => {
+                self.write_armed = false;
+                Poll::Ready(result)
+            }
+            Poll::Pending => {
+                if !self.write_armed {
+                    self.write_timeout.as_mut().reset(
+                        tokio::time::Instant::now() + Duration::from_secs(TIMEOUT_SECS),
+                    );
+                    self.write_armed = true;
+                }
+                if self.write_timeout.as_mut().poll(cx).is_ready() {
+                    self.write_armed = false;
+                    Poll::Ready(Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "write timed out",
+                    )))
+                } else {
+                    Poll::Pending
+                }
+            }
+        }
+    }
+}
+
+impl AsyncRead for TimedIo {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for TimedIo {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let result = Pin::new(&mut self.inner).poll_write(cx, buf);
+        self.poll_with_timeout(cx, result)
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        let result = Pin::new(&mut self.inner).poll_write_vectored(cx, bufs);
+        self.poll_with_timeout(cx, result)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.inner.is_write_vectored()
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let result = Pin::new(&mut self.inner).poll_flush(cx);
+        self.poll_with_timeout(cx, result)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let result = Pin::new(&mut self.inner).poll_shutdown(cx);
+        self.poll_with_timeout(cx, result)
+    }
+}
+
 async fn serve_connection(
     stream: tokio::net::TcpStream,
     shared: Rc<PageShared>,
@@ -293,8 +403,10 @@ async fn serve_connection(
     let mut builder = hyper::server::conn::http1::Builder::new();
     builder.timer(TokioTimer::new());
     builder.header_read_timeout(Duration::from_secs(TIMEOUT_SECS));
+    builder.max_header_size(MAX_HEADER_SIZE);
     {
-        let connection = builder.serve_connection(TokioIo::new(stream), service);
+        let connection =
+            builder.serve_connection(TokioIo::new(TimedIo::new(stream)), service);
         tokio::select! {
             biased;
             _ = cancel.cancelled() => {}
@@ -590,19 +702,13 @@ fn guess_type(name: &str) -> String {
 }
 
 fn static_reply(name: &str) -> Result<Reply, Failure> {
-    let entries = fs::read_dir(&*STATIC).map_err(|error| Failure::Internal(error.to_string()))?;
-    let mut found: Option<PathBuf> = None;
-    for entry in entries {
-        let entry = entry.map_err(|error| Failure::Internal(error.to_string()))?;
-        let path = entry.path();
-        if path.is_file() && entry.file_name().to_str() == Some(name) {
-            found = Some(path);
-            break;
-        }
-    }
-    let Some(path) = found else {
+    if !STATIC_NAMES.contains(&name) {
         return Err(Refused::new(404, "there is no such page").into());
-    };
+    }
+    let path = STATIC.join(name);
+    if !path.is_file() {
+        return Err(Refused::new(404, "there is no such page").into());
+    }
     let bytes = fs::read(&path).map_err(|error| Failure::Internal(error.to_string()))?;
     Ok(Reply {
         status: 200,

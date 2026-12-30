@@ -3,7 +3,9 @@ mod common;
 use std::fs;
 use std::future::Future;
 use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
 use ai_council::config::Settings;
 use ai_council::db::Database;
@@ -16,6 +18,7 @@ use reqwest::header::HOST;
 use reqwest::{Client, Method, Response, StatusCode};
 use serde_json::{json, Value};
 use tempfile::TempDir;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::task::LocalSet;
 
 async fn local<F: Future>(future: F) -> F::Output {
@@ -426,6 +429,86 @@ async fn test_writing_to_an_agent() {
         drop(store);
         drop(db);
         drop(root);
+    })
+    .await;
+}
+
+
+struct RemoveOnDrop(PathBuf);
+
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+#[tokio::test]
+async fn test_an_empty_key_file_is_replaced() {
+    local(async {
+        let (root, settings) = settings_with_state();
+        let state = root.path().join("state");
+        fs::write(state.join("web.key"), " \n\t").unwrap();
+        let page = Page::new(Rc::clone(&settings), None).expect("bind web page");
+        page.start().expect("start web page");
+        assert!(!page.key.trim().is_empty());
+        assert!(page.key.len() >= 32, "{}", page.key);
+        let client = client();
+        let reply = client
+            .get(format!("http://127.0.0.1:{}/api/state", page.port))
+            .send()
+            .await
+            .expect("GET state without key");
+        assert_eq!(reply.status(), StatusCode::UNAUTHORIZED);
+        let mode = fs::metadata(state.join("web.key"))
+            .expect("key file")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+        page.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_static_backup_files_are_not_served() {
+    local(async {
+        let fixture = page_fixture();
+        let page = &fixture.page;
+        let backup = ai_council::web::server::STATIC.join("app.js.bak");
+        fs::write(&backup, b"secret").unwrap();
+        let _clean = RemoveOnDrop(backup);
+        let reply = client()
+            .get(format!(
+                "http://127.0.0.1:{}/app.js.bak",
+                page.port
+            ))
+            .send()
+            .await
+            .expect("GET static backup");
+        assert_eq!(reply.status(), StatusCode::NOT_FOUND);
+        page.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_an_oversized_header_is_refused() {
+    local(async {
+        let fixture = page_fixture();
+        let port = fixture.page.port;
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port as u16))
+            .await
+            .expect("connect");
+        let mut request = format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Pad: ").into_bytes();
+        request.extend(std::iter::repeat_n(b'a', 70_000));
+        request.extend_from_slice(b"\r\n\r\n");
+        let _ = stream.write_all(&request).await;
+        let mut response = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut response)).await;
+        let text = String::from_utf8_lossy(&response);
+        assert!(text.starts_with("HTTP/1.1 431"), "{text:?}");
+        fixture.page.shutdown().await;
     })
     .await;
 }
