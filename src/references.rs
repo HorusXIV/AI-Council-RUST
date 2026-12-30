@@ -721,6 +721,11 @@ fn _files<'a>(
                 (entries, false)
             }
         };
+        let gitlinks = if from_git {
+            _gitlinks(folder).await?
+        } else {
+            HashSet::new()
+        };
         let mut found: Vec<Vec<u8>> = Vec::new();
         for raw_name in names {
             let is_dir_entry = raw_name.last() == Some(&b'/');
@@ -729,9 +734,10 @@ fn _files<'a>(
                 name = &name[..name.len() - 1];
             }
             let inner = folder.join(OsString::from_vec(name.to_vec()));
-            // Git names are files, except a nested repository, whose entry ends in `/`.
-            // A tracked file replaced locally by a folder must not expose untracked files.
-            let may_descend = !from_git || is_dir_entry;
+            // Git names are files, except nested repositories (a `/` from `--others`, or a
+            // gitlink in the index). A tracked file replaced locally by a folder must not
+            // expose untracked files.
+            let may_descend = !from_git || is_dir_entry || gitlinks.contains(name);
             if may_descend && inner.is_dir() && !is_symlink(&inner) {
                 for child in _files(&inner, false, max_files).await? {
                     let mut combined = name.to_vec();
@@ -752,6 +758,26 @@ fn _files<'a>(
         }
         Ok(found)
     })
+}
+
+/// Paths recorded in the index as submodules (mode 160000).
+async fn _gitlinks(folder: &Path) -> Result<HashSet<Vec<u8>>, ReferenceError> {
+    let wrap = |error: GitError| {
+        ReferenceError::from(ReferenceRefused(format!("{}: {error}", folder.display())))
+    };
+    let said = git_raw_command(&["ls-files", "-s", "-z"], folder, None, None)
+        .await
+        .map_err(wrap)?;
+    let mut links = HashSet::new();
+    for record in said.split(|byte| *byte == 0) {
+        if !record.starts_with(b"160000 ") {
+            continue;
+        }
+        if let Some(tab) = record.iter().position(|byte| *byte == b'\t') {
+            links.insert(record[tab + 1..].to_vec());
+        }
+    }
+    Ok(links)
 }
 
 /// What git follows; if that is nothing, what it does not ignore. None if it has no say: it is not there, or it

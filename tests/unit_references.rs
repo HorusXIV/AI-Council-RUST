@@ -373,6 +373,40 @@ async fn test_a_git_repository_inside_a_folder_gives_only_its_followed_files() {
 
 
 #[tokio::test]
+async fn test_a_tracked_nested_repository_gives_only_its_followed_files() {
+    local(async {
+        let tmp = tempfile::tempdir().unwrap();
+        let outer = repo(tmp.path());
+        let inner = outer.join("inner");
+        fs::create_dir(&inner).unwrap();
+        sh(&inner, &["init", "-q"]);
+        fs::write(inner.join("kept.txt"), "kept").unwrap();
+        fs::write(inner.join("stray.txt"), "stray").unwrap();
+        sh(&inner, &["add", "kept.txt"]);
+        sh(
+            &inner,
+            &["-c", "user.name=u", "-c", "user.email=u@x", "commit", "-qm", "inner"],
+        );
+        sh(&outer, &["add", "inner"]);
+
+        let taken = take(
+            &[outer],
+            &tmp.path().join("into"),
+            &tmp.path().join("state"),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(taken, vec![expected_taken("repo", 1, &[])]);
+        assert_eq!(
+            copied(&tmp.path().join("into/repo")),
+            files(&[("inner/kept.txt", "kept")])
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn test_a_non_utf8_file_in_a_repository_is_reported_as_unprintable() {
     local(async {
         let tmp = tempfile::tempdir().unwrap();
