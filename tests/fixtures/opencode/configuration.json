@@ -1,0 +1,312 @@
+{
+  "cases": [
+    {
+      "model": "m",
+      "writable": true,
+      "skills": [],
+      "readable": [],
+      "config": {
+        "$schema": "https://opencode.ai/config.json",
+        "share": "disabled",
+        "autoupdate": false,
+        "provider": {
+          "council": {
+            "npm": "@ai-sdk/openai-compatible",
+            "name": "AI-Council",
+            "options": {
+              "baseURL": "http://127.0.0.1:8099/v1",
+              "apiKey": "none"
+            },
+            "models": {
+              "m": {
+                "name": "m",
+                "tool_call": true,
+                "reasoning": true,
+                "limit": {
+                  "context": 200000,
+                  "output": 32000
+                }
+              }
+            }
+          }
+        },
+        "model": "council/m",
+        "small_model": "council/m",
+        "agent": {
+          "council": {
+            "mode": "primary",
+            "model": "council/m",
+            "permission": {
+              "*": "allow",
+              "webfetch": "deny",
+              "websearch": "deny",
+              "codesearch": "deny",
+              "task": "deny",
+              "subagent": "deny",
+              "question": "deny",
+              "skill": "deny",
+              "external_directory": "deny"
+            }
+          }
+        }
+      },
+      "json": "{\"$schema\": \"https://opencode.ai/config.json\", \"share\": \"disabled\", \"autoupdate\": false, \"provider\": {\"council\": {\"npm\": \"@ai-sdk/openai-compatible\", \"name\": \"AI-Council\", \"options\": {\"baseURL\": \"http://127.0.0.1:8099/v1\", \"apiKey\": \"none\"}, \"models\": {\"m\": {\"name\": \"m\", \"tool_call\": true, \"reasoning\": true, \"limit\": {\"context\": 200000, \"output\": 32000}}}}}, \"model\": \"council/m\", \"small_model\": \"council/m\", \"agent\": {\"council\": {\"mode\": \"primary\", \"model\": \"council/m\", \"permission\": {\"*\": \"allow\", \"webfetch\": \"deny\", \"websearch\": \"deny\", \"codesearch\": \"deny\", \"task\": \"deny\", \"subagent\": \"deny\", \"question\": \"deny\", \"skill\": \"deny\", \"external_directory\": \"deny\"}}}}"
+    },
+    {
+      "model": "m",
+      "writable": false,
+      "skills": [
+        "ponytail",
+        "stop-slop"
+      ],
+      "readable": [],
+      "config": {
+        "$schema": "https://opencode.ai/config.json",
+        "share": "disabled",
+        "autoupdate": false,
+        "provider": {
+          "council": {
+            "npm": "@ai-sdk/openai-compatible",
+            "name": "AI-Council",
+            "options": {
+              "baseURL": "http://127.0.0.1:8099/v1",
+              "apiKey": "none"
+            },
+            "models": {
+              "m": {
+                "name": "m",
+                "tool_call": true,
+                "reasoning": true,
+                "limit": {
+                  "context": 200000,
+                  "output": 32000
+                }
+              }
+            }
+          }
+        },
+        "model": "council/m",
+        "small_model": "council/m",
+        "agent": {
+          "council": {
+            "mode": "primary",
+            "model": "council/m",
+            "permission": {
+              "*": "allow",
+              "webfetch": "deny",
+              "websearch": "deny",
+              "codesearch": "deny",
+              "task": "deny",
+              "subagent": "deny",
+              "question": "deny",
+              "skill": {
+                "*": "deny",
+                "ponytail": "allow",
+                "stop-slop": "allow"
+              },
+              "external_directory": {
+                "*": "deny",
+                "/etc/opencode/skills/*": "allow",
+                "/etc/opencode/skills/**": "allow"
+              },
+              "edit": "deny"
+            }
+          }
+        }
+      },
+      "json": "{\"$schema\": \"https://opencode.ai/config.json\", \"share\": \"disabled\", \"autoupdate\": false, \"provider\": {\"council\": {\"npm\": \"@ai-sdk/openai-compatible\", \"name\": \"AI-Council\", \"options\": {\"baseURL\": \"http://127.0.0.1:8099/v1\", \"apiKey\": \"none\"}, \"models\": {\"m\": {\"name\": \"m\", \"tool_call\": true, \"reasoning\": true, \"limit\": {\"context\": 200000, \"output\": 32000}}}}}, \"model\": \"council/m\", \"small_model\": \"council/m\", \"agent\": {\"council\": {\"mode\": \"primary\", \"model\": \"council/m\", \"permission\": {\"*\": \"allow\", \"webfetch\": \"deny\", \"websearch\": \"deny\", \"codesearch\": \"deny\", \"task\": \"deny\", \"subagent\": \"deny\", \"question\": \"deny\", \"skill\": {\"*\": \"deny\", \"ponytail\": \"allow\", \"stop-slop\": \"allow\"}, \"external_directory\": {\"*\": \"deny\", \"/etc/opencode/skills/*\": \"allow\", \"/etc/opencode/skills/**\": \"allow\"}, \"edit\": \"deny\"}}}}"
+    },
+    {
+      "model": "claude-sonnet-4-5",
+      "writable": false,
+      "skills": [
+        "ponytail",
+        "stop-slop",
+        "ponytail"
+      ],
+      "readable": [
+        "/documents",
+        "/references"
+      ],
+      "config": {
+        "$schema": "https://opencode.ai/config.json",
+        "share": "disabled",
+        "autoupdate": false,
+        "provider": {
+          "council": {
+            "npm": "@ai-sdk/openai-compatible",
+            "name": "AI-Council",
+            "options": {
+              "baseURL": "http://127.0.0.1:8099/v1",
+              "apiKey": "none"
+            },
+            "models": {
+              "claude-sonnet-4-5": {
+                "name": "claude-sonnet-4-5",
+                "tool_call": true,
+                "reasoning": true,
+                "limit": {
+                  "context": 200000,
+                  "output": 32000
+                }
+              }
+            }
+          }
+        },
+        "model": "council/claude-sonnet-4-5",
+        "small_model": "council/claude-sonnet-4-5",
+        "agent": {
+          "council": {
+            "mode": "primary",
+            "model": "council/claude-sonnet-4-5",
+            "permission": {
+              "*": "allow",
+              "webfetch": "deny",
+              "websearch": "deny",
+              "codesearch": "deny",
+              "task": "deny",
+              "subagent": "deny",
+              "question": "deny",
+              "skill": {
+                "*": "deny",
+                "ponytail": "allow",
+                "stop-slop": "allow"
+              },
+              "external_directory": {
+                "*": "deny",
+                "/etc/opencode/skills/*": "allow",
+                "/etc/opencode/skills/**": "allow",
+                "/documents/*": "allow",
+                "/documents/**": "allow",
+                "/references/*": "allow",
+                "/references/**": "allow"
+              },
+              "edit": "deny"
+            }
+          }
+        }
+      },
+      "json": "{\"$schema\": \"https://opencode.ai/config.json\", \"share\": \"disabled\", \"autoupdate\": false, \"provider\": {\"council\": {\"npm\": \"@ai-sdk/openai-compatible\", \"name\": \"AI-Council\", \"options\": {\"baseURL\": \"http://127.0.0.1:8099/v1\", \"apiKey\": \"none\"}, \"models\": {\"claude-sonnet-4-5\": {\"name\": \"claude-sonnet-4-5\", \"tool_call\": true, \"reasoning\": true, \"limit\": {\"context\": 200000, \"output\": 32000}}}}}, \"model\": \"council/claude-sonnet-4-5\", \"small_model\": \"council/claude-sonnet-4-5\", \"agent\": {\"council\": {\"mode\": \"primary\", \"model\": \"council/claude-sonnet-4-5\", \"permission\": {\"*\": \"allow\", \"webfetch\": \"deny\", \"websearch\": \"deny\", \"codesearch\": \"deny\", \"task\": \"deny\", \"subagent\": \"deny\", \"question\": \"deny\", \"skill\": {\"*\": \"deny\", \"ponytail\": \"allow\", \"stop-slop\": \"allow\"}, \"external_directory\": {\"*\": \"deny\", \"/etc/opencode/skills/*\": \"allow\", \"/etc/opencode/skills/**\": \"allow\", \"/documents/*\": \"allow\", \"/documents/**\": \"allow\", \"/references/*\": \"allow\", \"/references/**\": \"allow\"}, \"edit\": \"deny\"}}}}"
+    },
+    {
+      "model": "m",
+      "writable": false,
+      "skills": [],
+      "readable": [
+        "/documents"
+      ],
+      "config": {
+        "$schema": "https://opencode.ai/config.json",
+        "share": "disabled",
+        "autoupdate": false,
+        "provider": {
+          "council": {
+            "npm": "@ai-sdk/openai-compatible",
+            "name": "AI-Council",
+            "options": {
+              "baseURL": "http://127.0.0.1:8099/v1",
+              "apiKey": "none"
+            },
+            "models": {
+              "m": {
+                "name": "m",
+                "tool_call": true,
+                "reasoning": true,
+                "limit": {
+                  "context": 200000,
+                  "output": 32000
+                }
+              }
+            }
+          }
+        },
+        "model": "council/m",
+        "small_model": "council/m",
+        "agent": {
+          "council": {
+            "mode": "primary",
+            "model": "council/m",
+            "permission": {
+              "*": "allow",
+              "webfetch": "deny",
+              "websearch": "deny",
+              "codesearch": "deny",
+              "task": "deny",
+              "subagent": "deny",
+              "question": "deny",
+              "skill": "deny",
+              "external_directory": "deny",
+              "edit": "deny"
+            }
+          }
+        }
+      },
+      "json": "{\"$schema\": \"https://opencode.ai/config.json\", \"share\": \"disabled\", \"autoupdate\": false, \"provider\": {\"council\": {\"npm\": \"@ai-sdk/openai-compatible\", \"name\": \"AI-Council\", \"options\": {\"baseURL\": \"http://127.0.0.1:8099/v1\", \"apiKey\": \"none\"}, \"models\": {\"m\": {\"name\": \"m\", \"tool_call\": true, \"reasoning\": true, \"limit\": {\"context\": 200000, \"output\": 32000}}}}}, \"model\": \"council/m\", \"small_model\": \"council/m\", \"agent\": {\"council\": {\"mode\": \"primary\", \"model\": \"council/m\", \"permission\": {\"*\": \"allow\", \"webfetch\": \"deny\", \"websearch\": \"deny\", \"codesearch\": \"deny\", \"task\": \"deny\", \"subagent\": \"deny\", \"question\": \"deny\", \"skill\": \"deny\", \"external_directory\": \"deny\", \"edit\": \"deny\"}}}}"
+    },
+    {
+      "model": "modèle/é",
+      "writable": true,
+      "skills": [
+        "skill-ü"
+      ],
+      "readable": [
+        "/documents"
+      ],
+      "config": {
+        "$schema": "https://opencode.ai/config.json",
+        "share": "disabled",
+        "autoupdate": false,
+        "provider": {
+          "council": {
+            "npm": "@ai-sdk/openai-compatible",
+            "name": "AI-Council",
+            "options": {
+              "baseURL": "http://127.0.0.1:8099/v1",
+              "apiKey": "none"
+            },
+            "models": {
+              "modèle/é": {
+                "name": "modèle/é",
+                "tool_call": true,
+                "reasoning": true,
+                "limit": {
+                  "context": 200000,
+                  "output": 32000
+                }
+              }
+            }
+          }
+        },
+        "model": "council/modèle/é",
+        "small_model": "council/modèle/é",
+        "agent": {
+          "council": {
+            "mode": "primary",
+            "model": "council/modèle/é",
+            "permission": {
+              "*": "allow",
+              "webfetch": "deny",
+              "websearch": "deny",
+              "codesearch": "deny",
+              "task": "deny",
+              "subagent": "deny",
+              "question": "deny",
+              "skill": {
+                "*": "deny",
+                "skill-ü": "allow"
+              },
+              "external_directory": {
+                "*": "deny",
+                "/etc/opencode/skills/*": "allow",
+                "/etc/opencode/skills/**": "allow",
+                "/documents/*": "allow",
+                "/documents/**": "allow"
+              }
+            }
+          }
+        }
+      },
+      "json": "{\"$schema\": \"https://opencode.ai/config.json\", \"share\": \"disabled\", \"autoupdate\": false, \"provider\": {\"council\": {\"npm\": \"@ai-sdk/openai-compatible\", \"name\": \"AI-Council\", \"options\": {\"baseURL\": \"http://127.0.0.1:8099/v1\", \"apiKey\": \"none\"}, \"models\": {\"mod\\u00e8le/\\u00e9\": {\"name\": \"mod\\u00e8le/\\u00e9\", \"tool_call\": true, \"reasoning\": true, \"limit\": {\"context\": 200000, \"output\": 32000}}}}}, \"model\": \"council/mod\\u00e8le/\\u00e9\", \"small_model\": \"council/mod\\u00e8le/\\u00e9\", \"agent\": {\"council\": {\"mode\": \"primary\", \"model\": \"council/mod\\u00e8le/\\u00e9\", \"permission\": {\"*\": \"allow\", \"webfetch\": \"deny\", \"websearch\": \"deny\", \"codesearch\": \"deny\", \"task\": \"deny\", \"subagent\": \"deny\", \"question\": \"deny\", \"skill\": {\"*\": \"deny\", \"skill-\\u00fc\": \"allow\"}, \"external_directory\": {\"*\": \"deny\", \"/etc/opencode/skills/*\": \"allow\", \"/etc/opencode/skills/**\": \"allow\", \"/documents/*\": \"allow\", \"/documents/**\": \"allow\"}}}}}"
+    }
+  ]
+}

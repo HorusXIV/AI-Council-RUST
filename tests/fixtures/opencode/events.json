@@ -1,0 +1,64 @@
+{
+  "cases": [
+    {
+      "name": "last message wins and lines are joined",
+      "input": "{\"type\":\"text\",\"part\":{\"messageID\":\"m1\",\"text\":\"first\"}}\n{\"type\":\"text\",\"part\":{\"messageID\":\"m2\",\"text\":\" second \"}}\n{\"type\":\"text\",\"part\":{\"messageID\":\"m1\",\"text\":\"more\"}}\n{\"type\":\"step_start\",\"part\":{}}\nnot json\n{\"type\":\"text\",\"part\":{\"messageID\":\"m2\",\"text\":\"line2\"}}",
+      "text": "second \nline2",
+      "error": ""
+    },
+    {
+      "name": "missing fields become None and empty text",
+      "input": "{\"type\":\"text\",\"part\":{}}\n{\"type\":\"text\",\"part\":{\"text\":\"x\"}}",
+      "text": "x",
+      "error": ""
+    },
+    {
+      "name": "unknown and non-object lines are skipped",
+      "input": "[\"type\"]\n\"str\"\nnull\n42\n{\"type\":\"text\",\"part\":false}\n{\"type\":\"text\",\"part\":{\"messageID\":\"z\",\"text\":\"ok\"}}",
+      "text": "ok",
+      "error": ""
+    },
+    {
+      "name": "python str of json values",
+      "input": "{\"type\":\"text\",\"part\":{\"messageID\":[1,\"a\"],\"text\":true}}\n{\"type\":\"text\",\"part\":{\"messageID\":1,\"text\":null}}",
+      "text": "None",
+      "error": ""
+    },
+    {
+      "name": "error event is json dumped",
+      "input": "{\"type\":\"error\",\"error\":{\"type\":\"boom\",\"message\":\"bad \\u00e9\"}}",
+      "text": "",
+      "error": "{\"type\": \"boom\", \"message\": \"bad \\u00e9\"}"
+    },
+    {
+      "name": "last error wins and missing error is null",
+      "input": "{\"type\":\"error\",\"error\":\"oops\"}\n{\"type\":\"error\"}\n{\"type\":\"text\",\"part\":{\"messageID\":\"m\",\"text\":\"answer\"}}",
+      "text": "answer",
+      "error": "null"
+    },
+    {
+      "name": "string error is quoted",
+      "input": "{\"type\":\"error\",\"error\":\"oops\"}",
+      "text": "",
+      "error": "\"oops\""
+    },
+    {
+      "name": "long error is cut at 1000 characters",
+      "input": "{\"type\":\"error\",\"error\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}",
+      "text": "",
+      "error": "\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    },
+    {
+      "name": "empty output",
+      "input": "",
+      "text": "",
+      "error": ""
+    },
+    {
+      "name": "whitespace is stripped from the answer",
+      "input": "{\"type\":\"text\",\"part\":{\"messageID\":\"m\",\"text\":\"  \\n hi \\t \"}}",
+      "text": "hi",
+      "error": ""
+    }
+  ]
+}
