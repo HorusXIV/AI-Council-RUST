@@ -10,13 +10,13 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use ai_council::github::{Checks, GitHubError, PullRequest, Review};
-use ai_council::models::PullState;
 use serde_json::json;
 use tempfile::TempDir;
 
 use crate::common::base;
 use ai_council::orchestrator::pull_requests::GitHubApi;
 
+#[allow(unused_imports)]
 pub use ai_council::models::PullState as P;
 
 pub const REPO: &str = "lea/shop";
@@ -39,7 +39,7 @@ pub fn git(args: &[&str], cwd: &Path) -> String {
 
 /// The global git configuration used by the fake GitHub. The ssh command finds the bare repository
 /// in the local configuration (`council.fakeGithub`) of the repository from which git is called.
-fn ensure_config() -> PathBuf {
+pub fn ensure_config() -> PathBuf {
     static CONFIG: std::sync::OnceLock<TempDir> = std::sync::OnceLock::new();
     let folder = CONFIG.get_or_init(|| {
         let folder = tempfile::tempdir().expect("fake GitHub configuration folder");
@@ -70,12 +70,13 @@ fn ensure_config() -> PathBuf {
             ),
         )
         .expect("write fake gitconfig");
+        // SAFETY: set once before any test using the fake GitHub starts git.
+        unsafe {
+            env::set_var("GIT_CONFIG_GLOBAL", &config);
+        }
         folder
     });
     let path = folder.path().join("gitconfig");
-    unsafe {
-        env::set_var("GIT_CONFIG_GLOBAL", &path);
-    }
     path
 }
 
@@ -172,11 +173,12 @@ impl Hub {
 
     fn record(&self, name: &str) -> Result<(), GitHubError> {
         self.asked.borrow_mut().push(name.to_string());
-        if let Some(mut errors) = self.trouble.borrow_mut().remove(name) {
+        let mut trouble = self.trouble.borrow_mut();
+        if let Some(errors) = trouble.get_mut(name) {
             if !errors.is_empty() {
                 let error = errors.remove(0);
-                if !errors.is_empty() {
-                    self.trouble.borrow_mut().insert(name.to_string(), errors);
+                if errors.is_empty() {
+                    trouble.remove(name);
                 }
                 return Err(error);
             }
@@ -233,7 +235,9 @@ impl Hub {
         let p = pull.as_ref().expect("no pull request");
         let head = p
             .sha
-            .clone()
+            .as_deref()
+            .filter(|sha| !sha.is_empty())
+            .map(str::to_string)
             .unwrap_or_else(|| self.tip(&p.branch));
         PullRequest {
             number,
