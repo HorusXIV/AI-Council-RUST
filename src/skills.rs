@@ -8,6 +8,8 @@ use std::io::Read;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::path::{Path, PathBuf};
 
+use serde_json::{Map, Value, json};
+
 use crate::compat;
 use crate::security::reading::{
     Reader, open_child_dir, open_regular_in, open_root_dir, read_entries,
@@ -322,4 +324,110 @@ impl SkillReader {
         }
         parts.join("\n\n")
     }
+}
+
+/// Port used by the OpenCode provider through the broker.
+pub const PORT: u16 = 8099;
+
+/// Port of the OpenCode config builder from `adapters/opencode.py`.
+/// Mounted at /etc/opencode, which takes precedence over anything the repository contains.
+pub fn opencode_config<S: AsRef<str>, R: AsRef<str>>(
+    model: &str,
+    writable: bool,
+    skills: &[S],
+    readable: &[R],
+) -> Value {
+    let mut permission = Map::new();
+    permission.insert("*".to_string(), json!("allow"));
+    for name in [
+        "webfetch",
+        "websearch",
+        "codesearch",
+        "task",
+        "subagent",
+        "question",
+        "skill",
+        "external_directory",
+    ] {
+        permission.insert(name.to_string(), json!("deny"));
+    }
+    let skills: Vec<String> = skills
+        .iter()
+        .map(|skill| skill.as_ref().to_string())
+        .collect();
+    if !skills.is_empty() {
+        let mut skill_permission = Map::new();
+        skill_permission.insert("*".to_string(), json!("deny"));
+        for skill in &skills {
+            skill_permission.insert(skill.clone(), json!("allow"));
+        }
+        permission.insert("skill".to_string(), Value::Object(skill_permission));
+        let mut external = Map::new();
+        external.insert("*".to_string(), json!("deny"));
+        let folders = std::iter::once(INSIDE.to_string()).chain(
+            readable
+                .iter()
+                .map(|folder| folder.as_ref().to_string()),
+        );
+        for folder in folders {
+            for stars in ["*", "**"] {
+                external.insert(format!("{folder}/{stars}"), json!("allow"));
+            }
+        }
+        permission.insert("external_directory".to_string(), Value::Object(external));
+    }
+    if !writable {
+        permission.insert("edit".to_string(), json!("deny"));
+    }
+
+    let mut options = Map::new();
+    options.insert(
+        "baseURL".to_string(),
+        json!(format!("http://127.0.0.1:{PORT}/v1")),
+    );
+    options.insert("apiKey".to_string(), json!("none"));
+
+    let mut limit = Map::new();
+    limit.insert("context".to_string(), json!(200_000));
+    limit.insert("output".to_string(), json!(32_000));
+
+    let mut model_entry = Map::new();
+    model_entry.insert("name".to_string(), json!(model));
+    model_entry.insert("tool_call".to_string(), json!(true));
+    model_entry.insert("reasoning".to_string(), json!(true));
+    model_entry.insert("limit".to_string(), Value::Object(limit));
+
+    let mut models = Map::new();
+    models.insert(model.to_string(), Value::Object(model_entry));
+
+    let mut provider_entry = Map::new();
+    provider_entry.insert("npm".to_string(), json!("@ai-sdk/openai-compatible"));
+    provider_entry.insert("name".to_string(), json!("AI-Council"));
+    provider_entry.insert("options".to_string(), Value::Object(options));
+    provider_entry.insert("models".to_string(), Value::Object(models));
+
+    let mut provider = Map::new();
+    provider.insert("council".to_string(), Value::Object(provider_entry));
+
+    let mut agent_entry = Map::new();
+    agent_entry.insert("mode".to_string(), json!("primary"));
+    let named_model = format!("council/{model}");
+    agent_entry.insert("model".to_string(), json!(named_model));
+    agent_entry.insert("permission".to_string(), Value::Object(permission));
+
+    let mut agent = Map::new();
+    agent.insert("council".to_string(), Value::Object(agent_entry));
+
+    let mut config = Map::new();
+    config.insert(
+        "$schema".to_string(),
+        json!("https://opencode.ai/config.json"),
+    );
+    config.insert("share".to_string(), json!("disabled"));
+    config.insert("autoupdate".to_string(), json!(false));
+    config.insert("provider".to_string(), Value::Object(provider));
+    config.insert("model".to_string(), json!(named_model));
+    config.insert("small_model".to_string(), json!(named_model));
+    config.insert("agent".to_string(), Value::Object(agent));
+    Value::Object(config)
 }

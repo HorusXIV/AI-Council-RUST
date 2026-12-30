@@ -7,7 +7,6 @@ use std::ffi::CStr;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::os::fd::{AsFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd};
-use std::os::raw::{c_char, c_int, c_void};
 use std::path::{Component, Path, PathBuf};
 
 use nix::fcntl::{AT_FDCWD, AtFlags, OFlag, openat};
@@ -338,44 +337,48 @@ pub(crate) fn open_child_dir(parent: BorrowedFd, name: &str) -> io::Result<Owned
     Ok(child)
 }
 
-#[repr(C)]
-struct Dirent {
-    d_ino: u64,
-    d_off: i64,
-    d_reclen: u16,
-    d_type: u8,
-    d_name: [c_char; 256],
-}
+struct DirStream(*mut nix::libc::DIR);
 
-unsafe extern "C" {
-    fn fdopendir(fd: c_int) -> *mut c_void;
-    fn readdir(dir: *mut c_void) -> *mut Dirent;
-    fn closedir(dir: *mut c_void) -> c_int;
+impl Drop for DirStream {
+    fn drop(&mut self) {
+        unsafe {
+            nix::libc::closedir(self.0);
+        }
+    }
 }
 
 pub(crate) fn read_entries(fd: BorrowedFd) -> io::Result<Vec<DirEntry>> {
     let copy = openat(fd, ".", dir_flags(), Mode::empty()).map_err(errno_io)?;
     let raw = copy.into_raw_fd();
-    let dir = unsafe { fdopendir(raw) };
+    let dir = unsafe { nix::libc::fdopendir(raw) };
     if dir.is_null() {
         let error = io::Error::last_os_error();
         drop(unsafe { OwnedFd::from_raw_fd(raw) });
         return Err(error);
     }
+    let dir = DirStream(dir);
     let mut entries = Vec::new();
     loop {
-        let entry = unsafe { readdir(dir) };
+        nix::errno::Errno::clear();
+        let entry = unsafe { nix::libc::readdir(dir.0) };
         if entry.is_null() {
+            let errno = nix::errno::Errno::last_raw();
+            if errno != 0 {
+                return Err(io::Error::from_raw_os_error(errno));
+            }
             break;
         }
-        let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
+        let name_ptr = unsafe {
+            std::ptr::addr_of!((*entry).d_name).cast::<std::os::raw::c_char>()
+        };
+        let name = unsafe { CStr::from_ptr(name_ptr) };
         let Ok(name) = name.to_str() else {
             continue;
         };
         if name == "." || name == ".." {
             continue;
         }
-        let is_dir = match fstatat(fd, name, AtFlags::empty()) {
+        let is_dir = match fstatat(fd, name, AtFlags::AT_SYMLINK_NOFOLLOW) {
             Ok(stat) => is_dir_mode(stat.st_mode),
             Err(_) => false,
         };
@@ -383,9 +386,6 @@ pub(crate) fn read_entries(fd: BorrowedFd) -> io::Result<Vec<DirEntry>> {
             name: name.to_string(),
             is_dir,
         });
-    }
-    unsafe {
-        closedir(dir);
     }
     Ok(entries)
 }

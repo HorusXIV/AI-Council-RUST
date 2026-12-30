@@ -188,3 +188,16 @@ fn test_a_link_that_appears_while_reading_leads_nowhere() {
         }
     }
 }
+
+#[test]
+fn test_budget_counts_characters_not_bytes() {
+    let (_tmp, root) = tree();
+    fs::write(root.join("text"), "é🙂x").unwrap();
+    let mut reader = Reader::new(&root, 2, "");
+    let text = reader.quote(["text"]);
+    assert_eq!(
+        text,
+        "File text:\n```\né🙂\n[cut after 2 characters]\n```"
+    );
+    assert_eq!(reader.left, 0);
+}

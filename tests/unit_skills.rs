@@ -3,8 +3,11 @@ mod common;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
-use ai_council::skills::{SkillReader, catalog, discover, is_skill_path};
+use serde_json::{Value, json};
+
+use ai_council::skills::{INSIDE, SkillReader, catalog, discover, is_skill_path, opencode_config};
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -15,9 +18,11 @@ fn py_files(folder: &Path, found: &mut Vec<PathBuf>) {
         return;
     };
     for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
         let path = entry.path();
-        let is_dir = fs::metadata(&path).map(|meta| meta.is_dir()).unwrap_or(false);
-        if is_dir {
+        if kind.is_dir() {
             py_files(&path, found);
         } else if path.extension().is_some_and(|ext| ext == "py") {
             found.push(path);
@@ -186,199 +191,107 @@ fn test_skill_reader_respects_budget() {
     assert_eq!(reader.left(), 0);
 }
 
-// deferred: tests/unit/test_skills.py::test_opencode_config_restricts_skills_and_external_directory: needs adapters::opencode
-
-#[derive(Debug, PartialEq)]
-enum Token {
-    Ident(String),
-    Sym(char),
-    Newline,
-}
-
-fn lex_python(source: &str) -> Vec<Token> {
-    let chars: Vec<char> = source.chars().collect();
-    let mut tokens = Vec::new();
-    let mut i = 0;
-    while i < chars.len() {
-        let ch = chars[i];
-        if ch == '#' {
-            while i < chars.len() && chars[i] != '\n' {
-                i += 1;
-            }
-            continue;
-        }
-        if ch == '\r' || ch == '\n' {
-            if ch == '\r' && i + 1 < chars.len() && chars[i + 1] == '\n' {
-                i += 1;
-            }
-            tokens.push(Token::Newline);
-            i += 1;
-            continue;
-        }
-        if ch == '\\' {
-            if i + 1 < chars.len() && chars[i + 1] == '\n' {
-                i += 2;
-                continue;
-            }
-            if i + 1 < chars.len() && chars[i + 1] == '\r' {
-                i += 2;
-                if i < chars.len() && chars[i] == '\n' {
-                    i += 1;
-                }
-                continue;
-            }
-            tokens.push(Token::Sym('\\'));
-            i += 1;
-            continue;
-        }
-        if ch == '\'' || ch == '"' {
-            let quote = ch;
-            let triple = i + 2 < chars.len() && chars[i + 1] == quote && chars[i + 2] == quote;
-            if triple {
-                i += 3;
-                while i < chars.len() {
-                    if chars[i] == '\\' {
-                        i += 2;
-                        continue;
-                    }
-                    if chars[i] == quote
-                        && i + 2 < chars.len()
-                        && chars[i + 1] == quote
-                        && chars[i + 2] == quote
-                    {
-                        i += 3;
-                        break;
-                    }
-                    i += 1;
-                }
-            } else {
-                i += 1;
-                while i < chars.len() {
-                    let c = chars[i];
-                    if c == '\\' {
-                        i += 2;
-                        continue;
-                    }
-                    if c == quote {
-                        i += 1;
-                        break;
-                    }
-                    if c == '\n' || c == '\r' {
-                        break;
-                    }
-                    i += 1;
-                }
-            }
-            continue;
-        }
-        if ch.is_alphabetic() || ch == '_' {
-            let start = i;
-            i += 1;
-            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
-                i += 1;
-            }
-            tokens.push(Token::Ident(chars[start..i].iter().collect()));
-            continue;
-        }
-        if ch.is_whitespace() {
-            i += 1;
-            continue;
-        }
-        tokens.push(Token::Sym(ch));
-        i += 1;
+#[test]
+fn test_opencode_config_restricts_skills_and_external_directory() {
+    let none = opencode_config::<&str, &str>("m", true, &[], &[]);
+    let perm_none = &none["agent"]["council"]["permission"];
+    assert_eq!(perm_none["skill"], "deny");
+    assert_eq!(perm_none["external_directory"], "deny");
+    for denied in [
+        "webfetch",
+        "websearch",
+        "codesearch",
+        "task",
+        "subagent",
+        "question",
+        "skill",
+        "external_directory",
+    ] {
+        assert_eq!(perm_none[denied], "deny", "{denied}");
     }
-    tokens
-}
+    assert_eq!(perm_none["*"], "allow");
+    assert!(perm_none.get("edit").is_none());
 
-fn forbidden_imports(script: &Path, network: &[&str]) -> Vec<String> {
-    let source = fs::read_to_string(script).unwrap();
-    let tokens = lex_python(&source);
-    let mut found = Vec::new();
-    let mut check = |name: &str| {
-        let top = name.split('.').next().unwrap_or(name);
-        if network.contains(&top) {
-            found.push(format!("{} imports {top}", script.display()));
-        }
-    };
-    let mut index = 0;
-    while index < tokens.len() {
-        match &tokens[index] {
-            Token::Ident(word) if word == "import" => {
-                index += 1;
-                let mut expect_module = true;
-                while index < tokens.len() {
-                    match &tokens[index] {
-                        Token::Newline | Token::Sym(';') => break,
-                        Token::Sym(',') => expect_module = true,
-                        Token::Sym('.') => expect_module = false,
-                        Token::Ident(name) => {
-                            if expect_module {
-                                check(name);
-                                expect_module = false;
-                            }
-                        }
-                        _ => {}
-                    }
-                    index += 1;
-                }
-            }
-            Token::Ident(word) if word == "from" => {
-                let mut look = index + 1;
-                let mut module: Option<&str> = None;
-                let mut is_import = false;
-                while look < tokens.len() {
-                    match &tokens[look] {
-                        Token::Newline | Token::Sym(';') => break,
-                        Token::Ident(name) if name == "import" => {
-                            is_import = true;
-                            break;
-                        }
-                        Token::Ident(name) => {
-                            if module.is_none() {
-                                module = Some(name.as_str());
-                            }
-                        }
-                        _ => {}
-                    }
-                    look += 1;
-                }
-                if is_import {
-                    if let Some(name) = module {
-                        check(name);
-                    }
-                }
-                index += 1;
-            }
-            _ => index += 1,
-        }
+    let some = opencode_config("m", false, &["ponytail", "stop-slop"], &[] as &[&str]);
+    let perm = &some["agent"]["council"]["permission"];
+    assert_eq!(perm["edit"], "deny");
+    assert_eq!(
+        perm["skill"],
+        json!({"*": "deny", "ponytail": "allow", "stop-slop": "allow"})
+    );
+    let mut expected_external = serde_json::Map::new();
+    expected_external.insert("*".to_string(), json!("deny"));
+    expected_external.insert(format!("{INSIDE}/*"), json!("allow"));
+    expected_external.insert(format!("{INSIDE}/**"), json!("allow"));
+    assert_eq!(perm["external_directory"], Value::Object(expected_external));
+
+    let with_readable = opencode_config(
+        "m",
+        true,
+        &["ponytail"],
+        &["/run/council/documents", "/run/council/references"],
+    );
+    let perm = &with_readable["agent"]["council"]["permission"];
+    let mut expected_external = serde_json::Map::new();
+    expected_external.insert("*".to_string(), json!("deny"));
+    for folder in [
+        INSIDE,
+        "/run/council/documents",
+        "/run/council/references",
+    ] {
+        expected_external.insert(format!("{folder}/*"), json!("allow"));
+        expected_external.insert(format!("{folder}/**"), json!("allow"));
     }
-    found
+    assert_eq!(perm["external_directory"], Value::Object(expected_external));
+    assert_eq!(with_readable["model"], "council/m");
+    assert_eq!(with_readable["small_model"], "council/m");
+    assert_eq!(
+        with_readable["provider"]["council"]["options"]["baseURL"],
+        "http://127.0.0.1:8099/v1"
+    );
 }
 
 #[test]
 fn test_bundled_skill_scripts_make_no_network_or_subprocess_calls() {
-    let network = [
-        "aiohttp",
-        "ftplib",
-        "http",
-        "httpx",
-        "requests",
-        "smtplib",
-        "socket",
-        "ssl",
-        "subprocess",
-        "urllib",
-        "websockets",
-    ];
     let mut scripts = Vec::new();
     py_files(&root().join("skills"), &mut scripts);
     scripts.sort();
-    for script in scripts {
-        let found = forbidden_imports(&script, &network);
-        assert!(found.is_empty(), "{}", found.join("; "));
-    }
-    let tmp = tempfile::tempdir().unwrap();
-    let inline = tmp.path().join("inline.py");
-    fs::write(&inline, "if enabled: import requests\n").unwrap();
-    assert!(!forbidden_imports(&inline, &network).is_empty());
+    let python = common::base::which("python3")
+        .or_else(|| common::base::which("python"))
+        .expect("python3 is required to parse bundled skill scripts");
+    let script = r#"
+import ast
+import sys
+
+network = {
+    "aiohttp", "ftplib", "http", "httpx", "requests", "smtplib",
+    "socket", "ssl", "subprocess", "urllib", "websockets",
+}
+for path in sys.argv[1:]:
+    with open(path, encoding="utf-8") as file:
+        tree = ast.parse(file.read(), filename=path)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names = [alias.name.split(".")[0] for alias in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            names = [node.module.split(".")[0]]
+        else:
+            continue
+        bad = sorted(network & set(names))
+        if bad:
+            print(f"{path} imports {bad}", file=sys.stderr)
+            sys.exit(1)
+"#;
+    let output = Command::new(python)
+        .arg("-I")
+        .arg("-c")
+        .arg(script)
+        .args(&scripts)
+        .output()
+        .expect("run python3");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
