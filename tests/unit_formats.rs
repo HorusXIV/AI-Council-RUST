@@ -187,6 +187,18 @@ fn test_a_second_start_does_not_hide_the_tools_of_the_first() {
         0,
     );
     assert_eq!(said.tools, vec!["Bash"]);
+    let repeated = parse_claude(
+        &lines(&[
+            merged(
+                init(),
+                json!({"tools": ["Bash", "Bash"], "mcp_servers": [{"name": "mail"}, {"name": "mail"}]}),
+            ),
+            merged(init(), json!({"tools": ["Bash", "Read"]})),
+            result(json!({})),
+        ]),
+        0,
+    );
+    assert_eq!(repeated.tools, vec!["Bash", "mcp:mail", "Read"]);
 }
 
 #[test]

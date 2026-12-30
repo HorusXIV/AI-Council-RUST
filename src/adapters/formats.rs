@@ -413,7 +413,10 @@ pub fn parse_claude(output: &str, exit_code: i64) -> Said {
         unsafe_reason = UNKNOWN_TOOLS.to_string();
     }
 
-    let mut tools = offered.unwrap_or_default();
+    let mut tools: Vec<String> = Vec::new();
+    for tool in offered.unwrap_or_default() {
+        push_unique(&mut tools, tool);
+    }
     for tool in used_tools {
         if tool != "StructuredOutput" {
             push_unique(&mut tools, tool);
