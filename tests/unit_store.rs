@@ -633,6 +633,146 @@ fn test_delegation_depth_count_and_duplicates() {
     assert!(message.contains("at most 2"), "{message}");
 }
 
+#[test]
+fn test_delegation_paths_are_case_sensitive_and_trailing_slash_is_not_recursive() {
+    let (_folder, db) = base::db();
+    let store = base::store(&db);
+    let job = base::job(&store);
+    let parent = base::add(
+        &store,
+        &job,
+        &[],
+        &[("a", json!({"permitted_paths": ["src/**"]}))],
+    )
+    .unwrap()["a"]
+        .clone();
+    let contract = child(json!({"permitted_paths": ["SRC/private.rs"]}));
+    let message = refused(
+        store
+            .delegate(&parent, &contract, "upper", "ada", None)
+            .unwrap_err(),
+    );
+    assert!(message.contains("paths"), "{message}");
+
+    let slash_job = base::job(&store);
+    let slash_parent = base::add(
+        &store,
+        &slash_job,
+        &[],
+        &[("a", json!({"permitted_paths": ["src/"]}))],
+    )
+    .unwrap()["a"]
+        .clone();
+    let contract = child(json!({"permitted_paths": ["src/a.py"]}));
+    let message = refused(
+        store
+            .delegate(&slash_parent, &contract, "slash", "ada", None)
+            .unwrap_err(),
+    );
+    assert!(message.contains("paths"), "{message}");
+}
+
+#[test]
+fn test_delegation_escaped_bracket_glob_does_not_panic() {
+    let (_folder, db) = base::db();
+    let store = base::store(&db);
+    let job = base::job(&store);
+    let parent = base::add(
+        &store,
+        &job,
+        &[],
+        &[("a", json!({"permitted_paths": ["src/pages/[[]id[]].tsx"]}))],
+    )
+    .unwrap()["a"]
+        .clone();
+    let contract = child(json!({"permitted_paths": ["src/pages/index.tsx"]}));
+    let message = refused(
+        store
+            .delegate(&parent, &contract, "bracket", "ada", None)
+            .unwrap_err(),
+    );
+    assert!(message.contains("paths"), "{message}");
+}
+
+#[test]
+fn test_directly_submitted_cycle_is_refused_as_a_whole() {
+    let (_folder, db) = base::db();
+    let store = base::store(&db);
+    let job = base::job(&store);
+    let graph = TaskGraph {
+        tasks: vec![
+            TaskSpec {
+                key: "a".to_string(),
+                depends_on: vec!["b".to_string()],
+                priority: 0,
+                contract: child_plain(),
+            },
+            TaskSpec {
+                key: "b".to_string(),
+                depends_on: vec!["a".to_string()],
+                priority: 0,
+                contract: child_plain(),
+            },
+        ],
+    };
+    let error = store.submit(&job.id, &graph).unwrap_err();
+    assert!(error.to_string().contains("circular dependency among: ['a', 'b']"));
+    assert_eq!(
+        db.value::<i64>("SELECT count(*) FROM tasks", &[])
+            .unwrap(),
+        Some(0)
+    );
+}
+
+#[test]
+fn test_busy_agents_ignores_running_task_without_agent() {
+    let (_folder, db) = base::db();
+    let store = base::store(&db);
+    let job = base::job(&store);
+    let ids = base::add(&store, &job, &["a"], &[]).unwrap();
+    store
+        .transition(&ids["a"], S::Running, "", TaskFields::default())
+        .unwrap();
+    assert!(store.busy_agents().unwrap().is_empty());
+}
+
+#[test]
+fn test_only_consecutive_key_like_lines_are_redacted() {
+    let (_folder, db) = base::db();
+    let store = base::store(&db);
+    let job = base::job(&store);
+    let ids = base::add(&store, &job, &["a", "b"], &[]).unwrap();
+    let line = format!("testRejectsExpiredOAuth2AccessTokens{}", "1".repeat(40));
+    let single = store
+        .transition(&ids["a"], S::Cancelled, &line, TaskFields::default())
+        .unwrap();
+    assert_eq!(single.reason, line);
+    let data: String = db
+        .value(
+            "SELECT data FROM events WHERE kind = 'task.state' AND task_id = ? ORDER BY seq DESC LIMIT 1",
+            &[&ids["a"]],
+        )
+        .unwrap()
+        .unwrap();
+    let data: Value = serde_json::from_str(&data).unwrap();
+    assert_eq!(data["reason"], line);
+
+    let pair = format!("{line}\n{line}");
+    let redacted = store
+        .transition(&ids["b"], S::Cancelled, &pair, TaskFields::default())
+        .unwrap();
+    assert_eq!(redacted.reason, "[key removed]");
+    let data: String = db
+        .value(
+            "SELECT data FROM events WHERE kind = 'task.state' AND task_id = ? ORDER BY seq DESC LIMIT 1",
+            &[&ids["b"]],
+        )
+        .unwrap()
+        .unwrap();
+    let data: Value = serde_json::from_str(&data).unwrap();
+    assert_eq!(data["reason"], "[key removed]");
+}
+
 #[derive(Debug, thiserror::Error)]
 enum TestError {
     #[error(transparent)]

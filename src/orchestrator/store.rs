@@ -2,12 +2,11 @@
 //!
 //! Jobs, tasks, dependencies, leases and attempts. Every change is one transaction and leaves an event.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::str::FromStr;
 use std::sync::LazyLock;
 
-use regex::Regex;
 use rusqlite::types::Value;
 use rusqlite::ToSql;
 use serde_json::{json, Value as JsonValue};
@@ -20,6 +19,7 @@ use crate::models::{
 };
 use crate::orchestrator::states;
 use crate::security::policy::inherit;
+use crate::security::protected::{is_narrower, redact};
 
 pub use crate::models::TaskState as S;
 
@@ -301,6 +301,7 @@ impl TaskStore {
         job_id: &str,
         graph: &TaskGraph,
     ) -> Result<HashMap<String, String>, StoreError> {
+        validate_graph(graph)?;
         let job = self.job(job_id)?;
         let mut ids: HashMap<String, String> = HashMap::new();
         for spec in &graph.tasks {
@@ -664,7 +665,10 @@ impl TaskStore {
         let rows = self
             .db
             .all("SELECT agent_id FROM tasks WHERE state = 'RUNNING'", &[])?;
-        Ok(rows.iter().map(|row| row.get::<String>(0)).collect())
+        Ok(rows
+            .iter()
+            .filter_map(|row| row.get::<Option<String>>(0))
+            .collect())
     }
 
     /// What counts towards the budget of the task.
@@ -1284,6 +1288,60 @@ impl TaskStore {
     }
 }
 
+fn python_str_list<'a>(items: impl IntoIterator<Item = &'a str>) -> String {
+    let rendered: Vec<String> = items.into_iter().map(compat::repr_str).collect();
+    format!("[{}]", rendered.join(", "))
+}
+
+fn validate_graph(graph: &TaskGraph) -> Result<(), StoreError> {
+    let mut deps: BTreeMap<&str, &[String]> = BTreeMap::new();
+    for task in &graph.tasks {
+        deps.insert(&task.key, &task.depends_on);
+    }
+    if deps.len() != graph.tasks.len() {
+        return Err(StoreError::Invalid(
+            "task keys must be unique".to_string(),
+        ));
+    }
+    let missing: BTreeSet<&str> = deps
+        .values()
+        .flat_map(|dependencies| dependencies.iter().map(String::as_str))
+        .filter(|dependency| !deps.contains_key(dependency))
+        .collect();
+    if !missing.is_empty() {
+        return Err(StoreError::Invalid(format!(
+            "unknown dependencies: {}",
+            python_str_list(missing.iter().copied())
+        )));
+    }
+    let mut done: BTreeSet<&str> = BTreeSet::new();
+    while done.len() < deps.len() {
+        let ready: Vec<&str> = deps
+            .iter()
+            .filter(|(key, dependencies)| {
+                !done.contains(*key)
+                    && dependencies
+                        .iter()
+                        .all(|dependency| done.contains(dependency.as_str()))
+            })
+            .map(|(key, _)| *key)
+            .collect();
+        if ready.is_empty() {
+            let remaining: BTreeSet<&str> = deps
+                .keys()
+                .copied()
+                .filter(|key| !done.contains(key))
+                .collect();
+            return Err(StoreError::Invalid(format!(
+                "circular dependency among: {}",
+                python_str_list(remaining.iter().copied())
+            )));
+        }
+        done.extend(ready);
+    }
+    Ok(())
+}
+
 pub fn job_from(
     project: &str,
     objective: &str,
@@ -1309,235 +1367,5 @@ pub fn job_from(
         state: JobState::Active,
         deadline: None,
         created_at: now(),
-    }
-}
-
-// Private copies of the two helpers from security/protected.py that the store needs. The module
-// is still empty; they are kept here until it is ported.
-
-const TEST_TOOLING: &[&str] = &[
-    "**/conftest.py",
-    "**/pytest.ini",
-    "**/tox.ini",
-    "**/noxfile.py",
-    "**/setup.cfg",
-    "**/pyproject.toml",
-    "**/sitecustomize.py",
-    "**/usercustomize.py",
-    "**/*.pth",
-    "**/Makefile",
-    "**/justfile",
-    "**/package.json",
-    "**/jest.config.*",
-    "**/vitest.config.*",
-    "**/build.rs",
-    "**/.cargo/**",
-    "**/build.gradle*",
-    "**/pom.xml",
-];
-
-const REMOVED: &str = "[key removed]";
-
-static KEY_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        concat!(
-            "-----BEGIN [A-Z ]*PRIVATE KEY-----",
-            "|\\bgh[pousr]_[A-Za-z0-9]{36,}",
-            "|\\bgithub_pat_[A-Za-z0-9_]{40,}",
-            "|\\bglpat-[\\w-]{20,}",
-            "|\\bsk-[A-Za-z0-9_-]{32,}",
-            "|\\bAKIA[0-9A-Z]{16}\\b",
-            "|\\bAIza[\\w-]{35,}",
-            "|\\bxox[abprs]-[\\w-]{20,}",
-        ),
-    )
-    .expect("key pattern")
-});
-
-static BLOCK_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        concat!(
-            "(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----",
-            "(?:.*?-----END [A-Z ]*PRIVATE KEY-----|\\S*(?:\\s+\\S{20,})*)",
-        ),
-    )
-    .expect("key block pattern")
-});
-
-static KEY_LINE_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"^[ \t+\-|>]{0,8}[A-Za-z0-9+/]{60,}={0,2}[ \t\r"',\\]{0,4}$"#)
-        .expect("key line pattern")
-});
-
-fn has_magic(pattern: &str) -> bool {
-    pattern.contains(['*', '?', '['])
-}
-
-fn glob_regex(pattern: &str) -> Regex {
-    let mut pattern = pattern.to_lowercase();
-    if pattern.ends_with('/') {
-        pattern.push_str("**");
-    }
-    let parts: Vec<&str> = pattern.split('/').collect();
-    let mut out = String::from("(?s)^");
-    for (index, part) in parts.iter().enumerate() {
-        let last = index + 1 == parts.len();
-        let previous_globstar = index > 0 && parts[index - 1] == "**";
-        if index > 0 && !previous_globstar {
-            out.push('/');
-        }
-        if *part == "**" {
-            if last {
-                out.push_str(".*");
-            } else {
-                out.push_str("(?:.*/)?");
-            }
-        } else {
-            let chars: Vec<char> = part.chars().collect();
-            let mut at = 0;
-            while at < chars.len() {
-                match chars[at] {
-                    '*' => {
-                        out.push_str("[^/]*");
-                        at += 1;
-                    }
-                    '?' => {
-                        out.push_str("[^/]");
-                        at += 1;
-                    }
-                    '[' => {
-                        let mut end = at + 1;
-                        while end < chars.len() && chars[end] != ']' {
-                            end += 1;
-                        }
-                        if end == chars.len() {
-                            out.push_str("\\[");
-                            at += 1;
-                        } else {
-                            out.push('[');
-                            let mut start = at + 1;
-                            if start < end && chars[start] == '!' {
-                                out.push('^');
-                                start += 1;
-                            }
-                            for ch in &chars[start..end] {
-                                if *ch == '\\' || *ch == '[' {
-                                    out.push('\\');
-                                }
-                                out.push(*ch);
-                            }
-                            out.push(']');
-                            at = end + 1;
-                        }
-                    }
-                    '\\' => {
-                        if at + 1 < chars.len() {
-                            at += 1;
-                            out.push_str(&regex::escape(&chars[at].to_string()));
-                            at += 1;
-                        } else {
-                            out.push_str("\\\\");
-                            at += 1;
-                        }
-                    }
-                    other => {
-                        out.push_str(&regex::escape(&other.to_string()));
-                        at += 1;
-                    }
-                }
-            }
-        }
-    }
-    out.push('$');
-    Regex::new(&out).expect("glob pattern")
-}
-
-fn matches_pattern(path: &str, pattern: &str) -> bool {
-    glob_regex(pattern).is_match(&path.to_lowercase())
-}
-
-fn matches_any(path: &str, patterns: &[&str]) -> bool {
-    patterns
-        .iter()
-        .any(|pattern| matches_pattern(path, pattern))
-}
-
-fn allowed(path: &str, patterns: &[String]) -> bool {
-    patterns
-        .iter()
-        .any(|pattern| matches_pattern(path, pattern))
-}
-
-fn is_narrower(pattern: &str, parents: &[String]) -> bool {
-    if parents.iter().any(|parent| parent == pattern) {
-        return true;
-    }
-    if matches_any(pattern, TEST_TOOLING) {
-        return false;
-    }
-    if parents.iter().any(|parent| parent == "**") {
-        return true;
-    }
-    if !has_magic(pattern) {
-        return allowed(pattern, parents);
-    }
-    let magic = pattern
-        .find(['*', '?', '['])
-        .expect("pattern has magic");
-    let fixed = &pattern[..magic];
-    parents.iter().any(|parent| {
-        parent.ends_with("/**")
-            && !has_magic(&parent[..parent.len() - 3])
-            && fixed.starts_with(&parent[..parent.len() - 2])
-    })
-}
-
-fn is_key_line(line: &str) -> bool {
-    if !KEY_LINE_PATTERN.is_match(line) {
-        return false;
-    }
-    let has_lower = line.chars().any(|ch| ch.is_ascii_lowercase());
-    let has_upper = line.chars().any(|ch| ch.is_ascii_uppercase());
-    let has_digit = line.chars().any(|ch| ch.is_ascii_digit());
-    has_lower && has_upper && has_digit
-}
-
-fn replace_key_lines(text: &str) -> String {
-    let lines: Vec<&str> = text.split('\n').collect();
-    let mut out = String::with_capacity(text.len());
-    let mut index = 0;
-    while index < lines.len() {
-        if is_key_line(lines[index]) {
-            while index < lines.len() && is_key_line(lines[index]) {
-                index += 1;
-            }
-            out.push_str(REMOVED);
-            if index < lines.len() {
-                out.push('\n');
-            }
-        } else {
-            out.push_str(lines[index]);
-            index += 1;
-            if index < lines.len() {
-                out.push('\n');
-            }
-        }
-    }
-    out
-}
-
-fn redact_once(text: &str) -> String {
-    let blocked = BLOCK_PATTERN.replace_all(text, REMOVED);
-    let keys = KEY_PATTERN.replace_all(&blocked, REMOVED);
-    replace_key_lines(&keys)
-}
-
-/// Without keys. Has to come before a text is cut, because nobody recognises half a key.
-fn redact(text: &str) -> String {
-    let redacted = redact_once(text);
-    if redacted.contains('\0') {
-        redact_once(&redacted.replace('\0', ""))
-    } else {
-        redacted
     }
 }
