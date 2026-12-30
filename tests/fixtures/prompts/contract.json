@@ -1,0 +1,71 @@
+{
+  "input": {
+    "task": {
+      "id": "t-1",
+      "job_id": "j-1",
+      "parent_id": null,
+      "depth": 0,
+      "contract": {
+        "objective": "Add a bounded cache to the loader.",
+        "specification": "Keep at most 10 entries. Use the existing loader pattern in src/loader.py.",
+        "kind": "implement",
+        "change": null,
+        "role": "junior_developer",
+        "agent": null,
+        "permitted_paths": [
+          "src/**",
+          "tests/**"
+        ],
+        "acceptance_paths": [
+          "tests/test_loader.py"
+        ],
+        "validation": [
+          {
+            "run": "cargo test",
+            "timeout": 600,
+            "must_match": null
+          },
+          {
+            "run": "make lint",
+            "timeout": 600,
+            "must_match": null
+          }
+        ],
+        "acceptance_criteria": [
+          "The cache never holds more than 10 entries.",
+          "Existing tests still pass."
+        ],
+        "required_artifacts": [
+          "src/cache.py"
+        ],
+        "complexity": "low",
+        "risk": "medium",
+        "data_policy": "unset",
+        "deadline": null,
+        "budget": {
+          "max_attempts": 3,
+          "turn_timeout": 1800,
+          "max_tokens": null,
+          "max_requests": null,
+          "junior_messages": 20,
+          "premium_messages": 3,
+          "max_children": 4
+        }
+      },
+      "state": "NEEDS_HELP",
+      "reason": "after 3 attempts: red",
+      "priority": 0,
+      "agent_id": "ada",
+      "attempts": 0,
+      "interruptions": 0,
+      "spent_before": 0,
+      "not_before": 0.0,
+      "lease_owner": null,
+      "lease_expires": null,
+      "commit": null,
+      "created_at": 1700000000.0,
+      "updated_at": 1700000100.0
+    }
+  },
+  "output": "Your task (t-1):\nAdd a bounded cache to the loader.\n\nKeep at most 10 entries. Use the existing loader pattern in src/loader.py.\n\nYou may change only:\n- src/**\n- tests/**\n\nThese tests judge your work and must not be changed:\n- tests/test_loader.py\n\nFiles that must exist afterwards:\n- src/cache.py\n\nAfter your turn these commands are run in a clean checkout:\n- cargo test\n- make lint\n\nAgent instructions, CI files, git metadata and credentials are protected. Do not commit.\n\nAcceptance criteria:\n- The cache never holds more than 10 entries.\n- Existing tests still pass."
+}
