@@ -2,6 +2,7 @@
 //!
 //! Runs untrusted commands without network, home directory or credentials, and with hard resource limits.
 
+use std::collections::HashSet;
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -9,7 +10,7 @@ use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use nix::errno::Errno;
@@ -30,6 +31,36 @@ use crate::security::protected::secret_files;
 use crate::security::tools::search_path;
 
 pub static FILES: LazyLock<PathBuf> = LazyLock::new(|| package_dir().join("sandbox_files"));
+static OWNED_UNITS: LazyLock<Mutex<HashSet<String>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+struct UnitReservation {
+    unit: String,
+}
+
+impl UnitReservation {
+    fn acquire(unit: &str) -> Option<Self> {
+        let mut owned = OWNED_UNITS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if owned.insert(unit.to_string()) {
+            Some(Self {
+                unit: unit.to_string(),
+            })
+        } else {
+            None
+        }
+    }
+}
+
+impl Drop for UnitReservation {
+    fn drop(&mut self) {
+        let mut owned = OWNED_UNITS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        owned.remove(&self.unit);
+    }
+}
 pub const HOME: &str = "/home/worker";
 pub const WORK: &str = "/work";
 const ETC: &[&str] = &[
@@ -636,10 +667,23 @@ pub async fn supervise<S: AsRef<OsStr>>(
     if cancel.is_cancelled() {
         return Ok(cancelled_result(started));
     }
+    let _reservation = match UnitReservation::acquire(unit) {
+        Some(reservation) => reservation,
+        None => {
+            return Err(SandboxUnavailable::new(
+                format!("unit {unit} already exists"),
+                "",
+            ));
+        }
+    };
     let free = tokio::select! {
         biased;
         _ = cancel.cancelled() => return Ok(cancelled_result(started)),
         free = unit_is_free(unit) => free,
+    };
+    let free = match free {
+        Ok(free) => free,
+        Err(error) => return Err(error),
     };
     if !free {
         return Err(SandboxUnavailable::new(
@@ -781,6 +825,7 @@ pub async fn supervise<S: AsRef<OsStr>>(
         handle.abort();
         let _ = handle.await;
     }
+    drop(async_fd);
     let stopped = stop(unit, &mut process).await;
     if stopped.is_ok() {
         guard.disarm();
@@ -866,22 +911,41 @@ impl Drop for CleanupGuard {
     }
 }
 
-async fn systemctl(args: &[&str]) -> Result<i64, SandboxUnavailable> {
-    let status = tokio::process::Command::new("systemctl")
+async fn systemctl_with_timeout(
+    args: &[&str],
+    limit: Duration,
+) -> Result<i64, SandboxUnavailable> {
+    let mut child = tokio::process::Command::new("systemctl")
         .arg("--user")
         .args(args)
         .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()
-        .await
+        .kill_on_drop(true)
+        .spawn()
         .map_err(|error| SandboxUnavailable::new(error.to_string(), ""))?;
-    Ok(status.code().map(i64::from).unwrap_or(-1))
+    match tokio::time::timeout(limit, child.wait()).await {
+        Ok(Ok(status)) => Ok(status.code().map(i64::from).unwrap_or(-1)),
+        Ok(Err(error)) => Err(SandboxUnavailable::new(error.to_string(), "")),
+        Err(_) => {
+            let _ = child.start_kill();
+            let _ = tokio::time::timeout(Duration::from_millis(100), child.wait()).await;
+            Err(SandboxUnavailable::new(
+                format!("systemctl --user {} timed out", args.join(" ")),
+                "",
+            ))
+        }
+    }
+}
+
+async fn systemctl(args: &[&str]) -> Result<i64, SandboxUnavailable> {
+    systemctl_with_timeout(args, Duration::from_secs(2)).await
 }
 
 async fn show_property(unit: &str, name: &str) -> Result<String, SandboxUnavailable> {
-    let output = tokio::process::Command::new("systemctl")
+    let mut command = tokio::process::Command::new("systemctl");
+    command
         .arg("--user")
         .arg("show")
         .arg(format!("--property={name}"))
@@ -891,8 +955,12 @@ async fn show_property(unit: &str, name: &str) -> Result<String, SandboxUnavaila
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .output()
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(Duration::from_secs(2), command.output())
         .await
+        .map_err(|_| {
+            SandboxUnavailable::new(format!("systemctl --user show {unit} timed out"), "")
+        })?
         .map_err(|error| SandboxUnavailable::new(error.to_string(), ""))?;
     if !output.status.success() {
         let said = String::from_utf8_lossy(&output.stderr).trim().to_string();
@@ -913,11 +981,11 @@ async fn load_state(unit: &str) -> Result<String, SandboxUnavailable> {
     show_property(unit, "LoadState").await
 }
 
-async fn unit_is_free(unit: &str) -> bool {
+async fn unit_is_free(unit: &str) -> Result<bool, SandboxUnavailable> {
     let state = tokio::time::timeout(Duration::from_secs(2), load_state(unit)).await;
     match state {
-        Ok(Ok(value)) => value == "not-found" && live_scope_pids(unit).is_empty(),
-        _ => live_scope_pids(unit).is_empty(),
+        Ok(Ok(value)) if value != "not-found" => Ok(false),
+        _ => Ok(live_scope_pids(unit)?.is_empty()),
     }
 }
 
@@ -951,13 +1019,26 @@ fn systemctl_blocking(args: &[&str]) -> i64 {
     }
 }
 
-fn stat_fields(pid: u32) -> Option<(char, u32)> {
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let end = stat.rfind(')')?;
+fn stat_fields_result(pid: u32) -> io::Result<Option<(char, u32)>> {
+    let stat = match fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => stat,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let Some(end) = stat.rfind(')') else {
+        return Ok(None);
+    };
     let mut fields = stat[end + 1..].split_whitespace();
-    let state = fields.next()?.chars().next()?;
-    let ppid = fields.next()?.parse::<u32>().ok()?;
-    Some((state, ppid))
+    let state = fields.next().and_then(|value| value.chars().next());
+    let ppid = fields.next().and_then(|value| value.parse::<u32>().ok());
+    Ok(match (state, ppid) {
+        (Some(state), Some(ppid)) => Some((state, ppid)),
+        _ => None,
+    })
+}
+
+fn stat_fields(pid: u32) -> Option<(char, u32)> {
+    stat_fields_result(pid).ok().flatten()
 }
 
 fn descendants(root: u32) -> Vec<u32> {
@@ -990,13 +1071,14 @@ fn descendants(root: u32) -> Vec<u32> {
     found
 }
 
-fn live_scope_pids(unit: &str) -> Vec<u32> {
+fn live_scope_pids(unit: &str) -> Result<Vec<u32>, SandboxUnavailable> {
     let me = std::process::id();
     let mut found = Vec::new();
-    let Ok(entries) = fs::read_dir("/proc") else {
-        return found;
-    };
-    for entry in entries.flatten() {
+    let entries = fs::read_dir("/proc")
+        .map_err(|error| SandboxUnavailable::new(format!("read /proc: {error}"), ""))?;
+    for entry in entries {
+        let entry = entry
+            .map_err(|error| SandboxUnavailable::new(format!("read /proc: {error}"), ""))?;
         let name = entry.file_name();
         let Some(name) = name.to_str() else {
             continue;
@@ -1007,14 +1089,28 @@ fn live_scope_pids(unit: &str) -> Vec<u32> {
         if pid == me {
             continue;
         }
-        let Some((state, _)) = stat_fields(pid) else {
-            continue;
+        let (state, _) = match stat_fields_result(pid) {
+            Ok(Some(fields)) => fields,
+            Ok(None) => continue,
+            Err(error) => {
+                return Err(SandboxUnavailable::new(
+                    format!("read /proc/{pid}/stat: {error}"),
+                    "",
+                ));
+            }
         };
         if state == 'Z' || state == 'X' {
             continue;
         }
-        let Ok(cgroup) = fs::read_to_string(format!("/proc/{pid}/cgroup")) else {
-            continue;
+        let cgroup = match fs::read_to_string(format!("/proc/{pid}/cgroup")) {
+            Ok(cgroup) => cgroup,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(SandboxUnavailable::new(
+                    format!("read /proc/{pid}/cgroup: {error}"),
+                    "",
+                ));
+            }
         };
         let inside = cgroup.lines().any(|line| {
             let Some((_, path)) = line.rsplit_once(':') else {
@@ -1026,7 +1122,7 @@ fn live_scope_pids(unit: &str) -> Vec<u32> {
             found.push(pid);
         }
     }
-    found
+    Ok(found)
 }
 
 fn send_sigkill(pid: u32) -> Result<(), SandboxUnavailable> {
@@ -1064,7 +1160,7 @@ fn kill_tree(root: u32) -> Result<(), SandboxUnavailable> {
 fn kill_scope_blocking(unit: &str) -> Result<(), SandboxUnavailable> {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        let pids = live_scope_pids(unit);
+        let pids = live_scope_pids(unit)?;
         if pids.is_empty() {
             return Ok(());
         }
@@ -1072,7 +1168,7 @@ fn kill_scope_blocking(unit: &str) -> Result<(), SandboxUnavailable> {
             let _ = send_sigkill(pid);
         }
         if Instant::now() >= deadline {
-            if live_scope_pids(unit).is_empty() {
+            if live_scope_pids(unit)?.is_empty() {
                 return Ok(());
             }
             return Err(SandboxUnavailable::new(
@@ -1087,7 +1183,7 @@ fn kill_scope_blocking(unit: &str) -> Result<(), SandboxUnavailable> {
 async fn kill_scope_async(unit: &str) -> Result<(), SandboxUnavailable> {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        let pids = live_scope_pids(unit);
+        let pids = live_scope_pids(unit)?;
         if pids.is_empty() {
             return Ok(());
         }
@@ -1095,7 +1191,7 @@ async fn kill_scope_async(unit: &str) -> Result<(), SandboxUnavailable> {
             let _ = send_sigkill(pid);
         }
         if Instant::now() >= deadline {
-            if live_scope_pids(unit).is_empty() {
+            if live_scope_pids(unit)?.is_empty() {
                 return Ok(());
             }
             return Err(SandboxUnavailable::new(
@@ -1151,12 +1247,22 @@ pub async fn stop(
     let retry_end = Instant::now() + Duration::from_millis(500);
     let mut killed = false;
     loop {
-        match systemctl(&["kill", "--signal=SIGKILL", unit]).await {
+        let left = retry_end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        match systemctl_with_timeout(
+            &["kill", "--signal=SIGKILL", unit],
+            left.min(Duration::from_millis(500)),
+        )
+        .await
+        {
             Ok(0) => {
                 killed = true;
                 break;
             }
-            Ok(_) | Err(_) => {}
+            Ok(_) => {}
+            Err(_) => break,
         }
         if matches!(process.try_wait(), Ok(Some(_))) {
             break;
@@ -1192,7 +1298,13 @@ pub async fn stop(
             }
         }
     }
-    let _ = systemctl(&["stop", unit]).await;
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let stop_limit = if remaining.is_zero() {
+        Duration::from_millis(100)
+    } else {
+        remaining.min(Duration::from_secs(1))
+    };
+    let _ = systemctl_with_timeout(&["stop", unit], stop_limit).await;
     if let Err(error) = kill_scope_async(unit).await {
         return Err(error);
     }

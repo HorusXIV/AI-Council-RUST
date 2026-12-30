@@ -336,7 +336,7 @@ async fn test_supervise_truncates_after_the_limit() {
     let argv = vec!["sh".to_string(), "-c".to_string(), "printf abcdef".to_string()];
     let result = supervise(
         &argv,
-        "aic-supervise-test.scope",
+        "aic-supervise-truncate.scope",
         10.0,
         3,
         &[],
