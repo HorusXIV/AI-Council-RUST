@@ -1,0 +1,182 @@
+{
+  "sqlite_master": [
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_documents_1",
+      "tbl_name": "documents",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_entries_1",
+      "tbl_name": "entries",
+      "sql": null
+    },
+    {
+      "type": "table",
+      "name": "documents",
+      "tbl_name": "documents",
+      "sql": "CREATE TABLE documents (id TEXT PRIMARY KEY, name TEXT NOT NULL, pages INTEGER NOT NULL) STRICT"
+    },
+    {
+      "type": "table",
+      "name": "entries",
+      "tbl_name": "entries",
+      "sql": "CREATE TABLE entries (\n  document TEXT NOT NULL, number INTEGER NOT NULL, source TEXT NOT NULL, text TEXT NOT NULL,\n  PRIMARY KEY (document, number)\n) STRICT"
+    },
+    {
+      "type": "table",
+      "name": "entries_fts",
+      "tbl_name": "entries_fts",
+      "sql": "CREATE VIRTUAL TABLE entries_fts USING fts5(\n  document UNINDEXED, number UNINDEXED, text, tokenize = 'unicode61 remove_diacritics 2'\n)"
+    },
+    {
+      "type": "table",
+      "name": "entries_fts_config",
+      "tbl_name": "entries_fts_config",
+      "sql": "CREATE TABLE 'entries_fts_config'(k PRIMARY KEY, v) WITHOUT ROWID"
+    },
+    {
+      "type": "table",
+      "name": "entries_fts_content",
+      "tbl_name": "entries_fts_content",
+      "sql": "CREATE TABLE 'entries_fts_content'(id INTEGER PRIMARY KEY, c0, c1, c2)"
+    },
+    {
+      "type": "table",
+      "name": "entries_fts_data",
+      "tbl_name": "entries_fts_data",
+      "sql": "CREATE TABLE 'entries_fts_data'(id INTEGER PRIMARY KEY, block BLOB)"
+    },
+    {
+      "type": "table",
+      "name": "entries_fts_docsize",
+      "tbl_name": "entries_fts_docsize",
+      "sql": "CREATE TABLE 'entries_fts_docsize'(id INTEGER PRIMARY KEY, sz BLOB)"
+    },
+    {
+      "type": "table",
+      "name": "entries_fts_idx",
+      "tbl_name": "entries_fts_idx",
+      "sql": "CREATE TABLE 'entries_fts_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID"
+    }
+  ],
+  "table_info": {
+    "documents": [
+      {
+        "cid": 0,
+        "name": "id",
+        "type": "TEXT",
+        "notnull": 1,
+        "dflt_value": null,
+        "pk": 1
+      },
+      {
+        "cid": 1,
+        "name": "name",
+        "type": "TEXT",
+        "notnull": 1,
+        "dflt_value": null,
+        "pk": 0
+      },
+      {
+        "cid": 2,
+        "name": "pages",
+        "type": "INTEGER",
+        "notnull": 1,
+        "dflt_value": null,
+        "pk": 0
+      }
+    ],
+    "entries": [
+      {
+        "cid": 0,
+        "name": "document",
+        "type": "TEXT",
+        "notnull": 1,
+        "dflt_value": null,
+        "pk": 1
+      },
+      {
+        "cid": 1,
+        "name": "number",
+        "type": "INTEGER",
+        "notnull": 1,
+        "dflt_value": null,
+        "pk": 2
+      },
+      {
+        "cid": 2,
+        "name": "source",
+        "type": "TEXT",
+        "notnull": 1,
+        "dflt_value": null,
+        "pk": 0
+      },
+      {
+        "cid": 3,
+        "name": "text",
+        "type": "TEXT",
+        "notnull": 1,
+        "dflt_value": null,
+        "pk": 0
+      }
+    ],
+    "entries_fts": [
+      {
+        "cid": 0,
+        "name": "document",
+        "type": "",
+        "notnull": 0,
+        "dflt_value": null,
+        "pk": 0
+      },
+      {
+        "cid": 1,
+        "name": "number",
+        "type": "",
+        "notnull": 0,
+        "dflt_value": null,
+        "pk": 0
+      },
+      {
+        "cid": 2,
+        "name": "text",
+        "type": "",
+        "notnull": 0,
+        "dflt_value": null,
+        "pk": 0
+      }
+    ]
+  },
+  "documents": [
+    {
+      "id": "b",
+      "name": "a plan.pdf",
+      "pages": 2
+    },
+    {
+      "id": "a",
+      "name": "report.pdf",
+      "pages": 2
+    }
+  ],
+  "search": {
+    "office": [
+      [
+        "a",
+        1
+      ],
+      [
+        "b",
+        1
+      ]
+    ],
+    "zurich cafe": [
+      [
+        "a",
+        3
+      ]
+    ]
+  }
+}
