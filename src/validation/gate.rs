@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::LazyLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use fancy_regex::Regex as FancyRegex;
@@ -15,6 +15,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
+use crate::compat;
 use crate::config::OrderedMap;
 use crate::conventions;
 use crate::models::{
@@ -22,7 +23,7 @@ use crate::models::{
 };
 use crate::security::protected::redact;
 use crate::security::sandbox::{Completed, Limits, Sandbox, SandboxUnavailable};
-use crate::workspace::{GitError, Workspaces};
+use crate::workspace::{GitError, Workspaces, git_raw_command};
 
 pub const TAIL: usize = 4000;
 static NOISE: LazyLock<Regex> = LazyLock::new(|| {
@@ -179,10 +180,10 @@ impl Gate {
             let folder = self.folder(task, attempt_id);
             fs::create_dir_all(&folder)?;
             let patch = folder.join("change.patch");
-            let text = self.workspaces.patch(&job.id, &task.id).await?;
-            fs::write(&patch, text.as_bytes())?;
+            let bytes = self.patch_bytes(&job.id, &task.id).await?;
+            fs::write(&patch, &bytes)?;
             report.patch_path = Some(patch.to_string_lossy().into_owned());
-            if MARKER.is_match(&text) {
+            if MARKER.is_match(&compat::decode_surrogate(&bytes)) {
                 report.violations.push(Violation {
                     path: String::new(),
                     rule: "unresolved merge conflict markers".to_string(),
@@ -201,6 +202,30 @@ impl Gate {
         Ok(report)
     }
 
+    async fn patch_bytes(&self, job_id: &str, name: &str) -> Result<Vec<u8>, GitError> {
+        let spec = format!(
+            "{}...{}",
+            Workspaces::branch(job_id, None),
+            Workspaces::branch(job_id, Some(name))
+        );
+        let repo = self.workspaces.repo(job_id);
+        git_raw_command(
+            &[
+                "--git-dir=.",
+                "diff",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--binary",
+                &spec,
+            ],
+            &repo,
+            Some(&[0]),
+            None,
+        )
+        .await
+    }
+
     /// Run the contract's commands on a commit. Stops at the first failure.
     pub async fn check(
         &self,
@@ -211,6 +236,12 @@ impl Gate {
         cancel: CancellationToken,
     ) -> Result<(Vec<CommandResult>, Vec<Violation>), GateError> {
         let tree = self.workspaces.checkout(&job.id, name, commit).await?;
+        let mut cleanup = CheckoutCleanup {
+            workspaces: Rc::clone(&self.workspaces),
+            job_id: job.id.clone(),
+            name: name.to_string(),
+            armed: true,
+        };
         let outcome: Result<(Vec<CommandResult>, Vec<Violation>), GateError> = async {
             let mut missing: Vec<Violation> = Vec::new();
             for path in &task.contract.required_artifacts {
@@ -236,6 +267,7 @@ impl Gate {
         }
         .await;
         let removed = self.workspaces.remove(&job.id, name).await;
+        cleanup.armed = false;
         removed?;
         outcome
     }
@@ -261,16 +293,26 @@ impl Gate {
             limits: self.limits.clone(),
             ..Sandbox::default()
         };
+        let started = Instant::now();
         let mut done: Option<Completed> = None;
         let mut pauses: Vec<Option<u64>> = OFFLINE.iter().map(|pause| Some(*pause)).collect();
         pauses.push(None);
         for pause in pauses {
+            if cancel.is_cancelled() {
+                done = Some(cancelled_completed(started));
+                break;
+            }
             {
-                let _permit = self
-                    .builds
-                    .acquire()
-                    .await
-                    .expect("build semaphore is never closed");
+                let _permit = tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => {
+                        done = Some(cancelled_completed(started));
+                        break;
+                    }
+                    permit = self.builds.acquire() => {
+                        permit.expect("build semaphore is never closed")
+                    }
+                };
                 let result = self
                     .supplies
                     .run(
@@ -293,15 +335,21 @@ impl Gate {
                 current.unreachable.join(", "),
                 pause
             );
-            self.wait(pause as f64).await;
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => {
+                    done = Some(cancelled_completed(started));
+                    break;
+                }
+                _ = self.wait(pause as f64) => {}
+            }
         }
         let done = done.expect("the loop always stores a result");
         let mut output = redact(&done.output);
         let mut passed = done.exit_code == 0;
         if passed {
             if let Some(pattern) = &command.must_match {
-                let regex = FancyRegex::new(pattern)?;
-                if !regex.is_match(&done.output)? {
+                if !matches_pattern(pattern, &done.output)? {
                     passed = false;
                     output += &format!(
                         "\n[the output does not contain the required evidence: {pattern}]"
@@ -372,14 +420,127 @@ fn tail_chars(text: &str, limit: usize) -> String {
     }
 }
 
+struct CheckoutCleanup {
+    workspaces: Rc<Workspaces>,
+    job_id: String,
+    name: String,
+    armed: bool,
+}
+
+impl Drop for CheckoutCleanup {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        if tokio::runtime::Handle::try_current().is_ok() {
+            let workspaces = Rc::clone(&self.workspaces);
+            let job_id = self.job_id.clone();
+            let name = self.name.clone();
+            tokio::task::spawn_local(async move {
+                let _ = workspaces.remove(&job_id, &name).await;
+            });
+        }
+    }
+}
+
+fn cancelled_completed(started: Instant) -> Completed {
+    let seconds = compat::round_half_even(started.elapsed().as_secs_f64() * 100.0) as f64 / 100.0;
+    Completed {
+        exit_code: -9,
+        output: String::new(),
+        seconds,
+        timed_out: false,
+        truncated: false,
+        unreachable: Vec::new(),
+    }
+}
+
+fn matches_pattern(pattern: &str, text: &str) -> Result<bool, fancy_regex::Error> {
+    let regex = FancyRegex::new(pattern)?;
+    if regex.is_match(text)? {
+        return Ok(true);
+    }
+    if let Some(stripped) = text.strip_suffix('\n') {
+        if regex.is_match(stripped)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+enum GlobPart {
+    Recursive,
+    Named(glob::Pattern),
+}
+
 fn any_glob(tree: &Path, pattern: &str) -> Result<bool, GateError> {
-    let escaped = glob::Pattern::escape(&tree.to_string_lossy());
-    let full = format!("{escaped}/{pattern}");
+    let parts = pattern
+        .split('/')
+        .map(|part| {
+            if part == "**" {
+                Ok(GlobPart::Recursive)
+            } else {
+                Ok(GlobPart::Named(glob::Pattern::new(part)?))
+            }
+        })
+        .collect::<Result<Vec<GlobPart>, GateError>>()?;
+    Ok(glob_matches(tree, &parts))
+}
+
+fn glob_matches(base: &Path, parts: &[GlobPart]) -> bool {
     let options = glob::MatchOptions {
         case_sensitive: true,
         require_literal_separator: true,
         require_literal_leading_dot: false,
     };
-    let mut found = glob::glob_with(&full, options)?;
-    Ok(found.any(|entry| entry.is_ok()))
+    let Some((first, rest)) = parts.split_first() else {
+        return fs::symlink_metadata(base).is_ok();
+    };
+    match first {
+        GlobPart::Recursive => {
+            if glob_matches(base, rest) {
+                return true;
+            }
+            let Ok(entries) = fs::read_dir(base) else {
+                return false;
+            };
+            for entry in entries.flatten() {
+                if entry
+                    .file_type()
+                    .map(|kind| kind.is_dir())
+                    .unwrap_or(false)
+                    && glob_matches(&entry.path(), parts)
+                {
+                    return true;
+                }
+            }
+            false
+        }
+        GlobPart::Named(pattern) => {
+            let Ok(entries) = fs::read_dir(base) else {
+                return false;
+            };
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let Some(name) = name.to_str() else {
+                    continue;
+                };
+                if !pattern.matches_with(name, options) {
+                    continue;
+                }
+                let path = entry.path();
+                if rest.is_empty() {
+                    return true;
+                }
+                if fs::metadata(&path)
+                    .map(|meta| meta.is_dir())
+                    .unwrap_or(false)
+                    && glob_matches(&path, rest)
+                {
+                    return true;
+                }
+            }
+            false
+        }
+    }
 }

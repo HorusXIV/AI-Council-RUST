@@ -579,6 +579,304 @@ async fn test_fingerprint_ignores_times_addresses_and_temporary_names() {
     );
 }
 
+struct PendingSupply {
+    started: Rc<Cell<bool>>,
+}
+
+#[async_trait(?Send)]
+impl SupplyRunner for PendingSupply {
+    async fn run(
+        &self,
+        _box_: &Sandbox,
+        _command: &[String],
+        _timeout: f64,
+        _log: Option<&Path>,
+        _cancel: CancellationToken,
+    ) -> Result<Completed, SandboxUnavailable> {
+        self.started.set(true);
+        std::future::pending::<Result<Completed, SandboxUnavailable>>().await
+    }
+}
+
+#[tokio::test]
+async fn test_latin1_change_patch_keeps_the_original_bytes() {
+    local(async {
+        let _serial = serial().await;
+        ensure_person();
+        let tmp = tempfile::tempdir().expect("temporary folder");
+        let source = tmp.path().join("source");
+        base::init_repo(&source, &[("app.py", "cafe\n")]);
+        fs::write(source.join("app.py"), b"caf\xe9\n").expect("write latin-1 file");
+        base::git(&source, &["add", "app.py"]);
+        base::git(
+            &source,
+            &[
+                "-c",
+                "user.name=u",
+                "-c",
+                "user.email=u@x",
+                "commit",
+                "-qm",
+                "latin-1",
+            ],
+        );
+        let spaces = Rc::new(Workspaces::new(tmp.path().join("trees")));
+        fs::create_dir_all(&spaces.root).expect("workspaces root");
+        spaces.create("j", &source).await.expect("create workspace");
+        let tree = spaces.open("j", "t").await.expect("open task worktree");
+        fs::write(tree.join("app.py"), b"caf\xe9 2\n").expect("write latin-1 file");
+        let artifacts = tmp.path().join("artifacts");
+        let fixture = Fixture {
+            _tmp: tmp,
+            spaces,
+            artifacts,
+            tree,
+        };
+        let gate = gate(&fixture, Rc::new(NoSandbox), None);
+        let report = gate
+            .judge(&job(), &task(json!({})), "a1", None, CancellationToken::new())
+            .await
+            .expect("judge");
+
+        assert!(report.passed, "{report:?}");
+        let patch = report.patch_path.as_ref().expect("patch path");
+        let bytes = fs::read(patch).expect("read patch");
+        assert!(
+            bytes.windows(6).any(|window| window == b"-caf\xe9\n"),
+            "{}",
+            String::from_utf8_lossy(&bytes)
+        );
+        assert!(
+            bytes.windows(8).any(|window| window == b"+caf\xe9 2\n"),
+            "{}",
+            String::from_utf8_lossy(&bytes)
+        );
+        assert!(
+            !bytes.windows(6).any(|window| window == b"-caf\xc3\xa9"),
+            "the patch re-encoded the latin-1 byte"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_recursive_required_artifact_does_not_follow_directory_symlinks() {
+    local(async {
+        let _serial = serial().await;
+        ensure_person();
+        let tmp = tempfile::tempdir().expect("temporary folder");
+        let outside = tmp.path().join("outside");
+        fs::create_dir_all(&outside).expect("outside folder");
+        fs::write(outside.join("report.json"), "{}").expect("write outside report");
+        let source = tmp.path().join("source");
+        fs::create_dir_all(source.join("docs")).expect("docs folder");
+        fs::write(source.join("app.py"), "x = 1\n").expect("write app.py");
+        std::os::unix::fs::symlink(&outside, source.join("docs").join("link"))
+            .expect("symlink docs/link");
+        base::git(&source, &["init", "-qb", "main"]);
+        base::git(&source, &["add", "-A"]);
+        base::git(
+            &source,
+            &[
+                "-c",
+                "user.name=u",
+                "-c",
+                "user.email=u@x",
+                "commit",
+                "-qm",
+                "1",
+            ],
+        );
+        let spaces = Rc::new(Workspaces::new(tmp.path().join("trees")));
+        fs::create_dir_all(&spaces.root).expect("workspaces root");
+        spaces.create("j", &source).await.expect("create workspace");
+        let tree = spaces.open("j", "t").await.expect("open task worktree");
+        let artifacts = tmp.path().join("artifacts");
+        let fixture = Fixture {
+            _tmp: tmp,
+            spaces,
+            artifacts,
+            tree,
+        };
+        let head = fixture.spaces.head("j", None).await.expect("head");
+        let task = task(json!({
+            "required_artifacts": ["docs/**/report.json"],
+            "validation": [{"run": "true"}]
+        }));
+        let gate = gate(&fixture, Rc::new(NoSandbox), None);
+        let (results, missing) = gate
+            .check(
+                &job(),
+                &task,
+                &head,
+                "check-symlink",
+                CancellationToken::new(),
+            )
+            .await
+            .expect("check");
+
+        assert!(results.is_empty());
+        assert_eq!(
+            missing,
+            vec![Violation {
+                path: "docs/**/report.json".to_string(),
+                rule: "required file is missing".to_string(),
+            }]
+        );
+        assert!(!fixture.spaces.tree("j", "check-symlink").exists());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_must_match_dollar_matches_before_the_final_newline() {
+    let tmp = tempfile::tempdir().expect("temporary folder");
+    let work = tmp.path().join("work");
+    fs::create_dir(&work).expect("work folder");
+    let spaces = Rc::new(Workspaces::new(tmp.path().join("trees")));
+    let calls = Rc::new(Cell::new(0));
+    let supply = Rc::new(ScriptedSupply {
+        responses: RefCell::new(vec![
+            completed(0, "1 passed\n", &[]),
+            completed(0, "1 passed \n", &[]),
+        ]),
+        calls: Rc::clone(&calls),
+    });
+    let gate = Gate::new(
+        spaces,
+        tmp.path().join("artifacts"),
+        Rc::new(tokio::sync::Semaphore::new(1)),
+        Limits::default(),
+        supply,
+        None,
+    );
+    let command: ValidationCommand = parse(json!({
+        "run": "check",
+        "timeout": 30,
+        "must_match": "^1 passed$"
+    }))
+    .expect("valid command");
+
+    let first = gate
+        .run(&job(), &work, &command, CancellationToken::new())
+        .await
+        .expect("run check");
+    assert!(first.passed, "{first:?}");
+    let second = gate
+        .run(&job(), &work, &command, CancellationToken::new())
+        .await
+        .expect("run check");
+    assert!(!second.passed);
+    assert_eq!(calls.get(), 2);
+}
+
+#[tokio::test]
+async fn test_cancelling_while_repeating_a_check_stops_during_the_pause() {
+    let tmp = tempfile::tempdir().expect("temporary folder");
+    let work = tmp.path().join("work");
+    fs::create_dir(&work).expect("work folder");
+    let spaces = Rc::new(Workspaces::new(tmp.path().join("trees")));
+    let calls = Rc::new(Cell::new(0));
+    let supply = Rc::new(OfflineSupply {
+        calls: Rc::clone(&calls),
+        away: 99,
+        passed: false,
+    });
+    let cancel = CancellationToken::new();
+    let trigger = cancel.clone();
+    let sleep: Sleep = Rc::new(move |_| {
+        let trigger = trigger.clone();
+        Box::pin(async move {
+            trigger.cancel();
+            std::future::pending::<()>().await;
+        })
+    });
+    let gate = Gate::new(
+        spaces,
+        tmp.path().join("artifacts"),
+        Rc::new(tokio::sync::Semaphore::new(1)),
+        Limits::default(),
+        supply,
+        Some(sleep),
+    );
+    let command: ValidationCommand = parse(json!({
+        "run": "python3 -c 'fetch'",
+        "timeout": 30
+    }))
+    .expect("valid command");
+
+    let result = gate
+        .run(&job(), &work, &command, cancel)
+        .await
+        .expect("run check");
+
+    assert!(!result.passed);
+    assert_eq!(result.exit_code, -9);
+    assert_eq!(calls.get(), 1);
+}
+
+#[tokio::test]
+async fn test_aborting_a_check_removes_the_detached_checkout() {
+    local(async {
+        let _serial = serial().await;
+        let fixture = workspace(&[("app.py", "x = 1\n")]).await;
+        let head = fixture.spaces.head("j", None).await.expect("head");
+        let task = task(json!({"validation": [{"run": "sleep 60"}]}));
+        let started = Rc::new(Cell::new(false));
+        let spaces = Rc::clone(&fixture.spaces);
+        let artifacts = fixture.artifacts.clone();
+        let started_for_task = Rc::clone(&started);
+        let handle = tokio::task::spawn_local(async move {
+            let gate = Gate::new(
+                spaces,
+                artifacts,
+                Rc::new(tokio::sync::Semaphore::new(1)),
+                Limits::default(),
+                Rc::new(PendingSupply {
+                    started: started_for_task,
+                }),
+                None,
+            );
+            let _ = gate
+                .check(
+                    &job(),
+                    &task,
+                    &head,
+                    "check-aborted",
+                    CancellationToken::new(),
+                )
+                .await;
+        });
+        let wait = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !started.get() {
+            assert!(
+                tokio::time::Instant::now() <= wait,
+                "the sandbox command did not start"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(fixture.spaces.tree("j", "check-aborted").exists());
+        handle.abort();
+        let _ = handle.await;
+
+        let tree = fixture.spaces.tree("j", "check-aborted");
+        let metadata = fixture
+            .spaces
+            .repo("j")
+            .join("worktrees")
+            .join("check-aborted");
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        while tree.exists() || metadata.exists() {
+            assert!(
+                tokio::time::Instant::now() <= deadline,
+                "the detached checkout was not removed"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn test_passing_check_in_the_sandbox() {
     if !sandbox_available() {
