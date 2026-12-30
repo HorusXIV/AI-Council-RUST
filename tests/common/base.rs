@@ -1,15 +1,22 @@
+use std::collections::HashMap;
 use std::env;
+use std::fmt;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::rc::Rc;
 
 use tempfile::TempDir;
 
 use ai_council::config::{OrderedMap, ProviderConfig, Settings, load};
-use ai_council::models::{AgentDef, Role, parse};
+use ai_council::db::Database;
+use ai_council::models::{
+    AgentDef, DataPolicy, Invalid, Job, Role, TaskGraph, parse,
+};
+use ai_council::orchestrator::store::{StoreError, TaskStore, job_from};
 use ai_council::security::policy::Reach;
-use serde_json::json;
+use serde_json::{Value as JsonValue, json};
 
 /// The slice an office stops when it starts; keeps leftover scopes of one test run apart.
 pub fn slice() -> String {
@@ -259,4 +266,119 @@ pub fn source_repo(parent: &Path) -> PathBuf {
     let folder = parent.join("source");
     init_repo(&folder, &[("app.py", "x = 1\n"), ("AGENTS.md", "rules\n")]);
     folder
+}
+
+/// A fresh database in a temporary folder, which keeps its folder alive.
+pub fn db() -> (TempDir, Rc<Database>) {
+    let folder = tempfile::tempdir().expect("create temporary folder");
+    let database =
+        Database::open(&folder.path().join("council.db")).expect("open test database");
+    (folder, Rc::new(database))
+}
+
+pub fn store(db: &Rc<Database>) -> TaskStore {
+    TaskStore::new(Rc::clone(db))
+}
+
+/// tests/conftest.py's `make_job`.
+pub fn make_job(
+    store: &TaskStore,
+    policy: DataPolicy,
+    eligible: bool,
+    repo: &str,
+) -> Job {
+    store
+        .create_job(job_from(
+            "p",
+            "o",
+            repo,
+            policy,
+            eligible,
+            false,
+            false,
+            "balanced",
+        ))
+        .expect("create test job")
+}
+
+/// tests/conftest.py's `job`: external allowed, eligible, `/src/repo`.
+pub fn job(store: &TaskStore) -> Job {
+    make_job(store, DataPolicy::ExternalAllowed, true, "/src/repo")
+}
+
+#[derive(Debug)]
+pub enum AddError {
+    Invalid(Invalid),
+    Store(StoreError),
+}
+
+impl fmt::Display for AddError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            AddError::Invalid(error) => error.fmt(formatter),
+            AddError::Store(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl std::error::Error for AddError {}
+
+impl From<Invalid> for AddError {
+    fn from(error: Invalid) -> Self {
+        Self::Invalid(error)
+    }
+}
+
+impl From<StoreError> for AddError {
+    fn from(error: StoreError) -> Self {
+        Self::Store(error)
+    }
+}
+
+/// tests/conftest.py's `add`: `add(store, job, &["a"], &[("b", json!(["a"])), ("c", json!({"risk": "low"}))])`.
+pub fn add(
+    store: &TaskStore,
+    job: &Job,
+    names: &[&str],
+    specs: &[(&str, JsonValue)],
+) -> Result<HashMap<String, String>, AddError> {
+    let all_names: Vec<&str> = names
+        .iter()
+        .copied()
+        .chain(specs.iter().map(|(name, _)| *name))
+        .collect();
+    let mut tasks = Vec::new();
+    for name in all_names {
+        let value = specs
+            .iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| value.clone())
+            .unwrap_or_else(|| json!([]));
+        let (deps, mut contract) = match value {
+            JsonValue::Array(_) => (value, serde_json::Map::new()),
+            JsonValue::Object(mut map) => {
+                let deps = map.remove("deps").unwrap_or_else(|| json!([]));
+                (deps, map)
+            }
+            _ => {
+                return Err(AddError::Invalid(Invalid {
+                    path: ".".to_string(),
+                    reason: "a task spec must be a list or an object".to_string(),
+                }));
+            }
+        };
+        let priority = contract.remove("priority").unwrap_or_else(|| json!(0));
+        let title = contract
+            .remove("title")
+            .unwrap_or_else(|| JsonValue::String(name.to_string()));
+        contract.insert("objective".to_string(), title);
+        tasks.push(json!({
+            "key": name,
+            "depends_on": deps,
+            "priority": priority,
+            "contract": JsonValue::Object(contract),
+        }));
+    }
+    let graph: TaskGraph = parse(json!({"tasks": tasks}))?;
+    Ok(store.submit(&job.id, &graph)?)
 }
