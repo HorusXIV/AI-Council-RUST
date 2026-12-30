@@ -781,8 +781,16 @@ fn test_cancel_job_requires_an_existing_job() {
     let second = base::job(&store);
     let first_ids = base::add(&store, &first, &["a"], &[]).unwrap();
     let second_ids = base::add(&store, &second, &["b"], &[]).unwrap();
+    assert!(store.tasks(Some(""), &[]).unwrap().is_empty());
     let error = store.cancel_job("", "stop").unwrap_err();
     assert!(matches!(error, StoreError::NotFound(_)));
+    let events = db.value::<i64>("SELECT count(*) FROM events", &[]).unwrap();
+    let error = store.cancel_job("j-unknown", "stop").unwrap_err();
+    assert!(matches!(error, StoreError::NotFound(_)));
+    assert_eq!(
+        db.value::<i64>("SELECT count(*) FROM events", &[]).unwrap(),
+        events
+    );
     assert_eq!(store.get(&first_ids["a"]).unwrap().state, S::Ready);
     assert_eq!(store.get(&second_ids["b"]).unwrap().state, S::Ready);
     assert_eq!(store.job(&first.id).unwrap().state, ai_council::models::JobState::Active);
@@ -820,6 +828,104 @@ fn test_directly_submitted_graph_has_size_limits() {
             .unwrap(),
         Some(0)
     );
+}
+
+#[test]
+fn test_directly_submitted_graph_validates_specs_and_contracts() {
+    let (_folder, db) = base::db();
+    let store = base::store(&db);
+    let job = base::job(&store);
+    let before_tasks = db.value::<i64>("SELECT count(*) FROM tasks", &[]).unwrap();
+    let before_events = db.value::<i64>("SELECT count(*) FROM events", &[]).unwrap();
+    let mut empty_objective = child_plain();
+    empty_objective.objective.clear();
+    let graphs = vec![
+        TaskGraph {
+            tasks: vec![TaskSpec {
+                key: "bad key".to_string(),
+                depends_on: Vec::new(),
+                priority: 0,
+                contract: child_plain(),
+            }],
+        },
+        TaskGraph {
+            tasks: vec![TaskSpec {
+                key: "a".to_string(),
+                depends_on: Vec::new(),
+                priority: 101,
+                contract: child_plain(),
+            }],
+        },
+        TaskGraph {
+            tasks: vec![TaskSpec {
+                key: "a".to_string(),
+                depends_on: Vec::new(),
+                priority: 0,
+                contract: empty_objective,
+            }],
+        },
+    ];
+    for graph in graphs {
+        let error = store.submit(&job.id, &graph).unwrap_err();
+        assert!(matches!(error, StoreError::Invalid(_)), "{error:?}");
+        assert_eq!(
+            db.value::<i64>("SELECT count(*) FROM tasks", &[]).unwrap(),
+            before_tasks
+        );
+        assert_eq!(
+            db.value::<i64>("SELECT count(*) FROM events", &[]).unwrap(),
+            before_events
+        );
+    }
+}
+
+#[test]
+fn test_delegate_and_amend_validate_contracts() {
+    let (_folder, db) = base::db();
+    let store = base::store(&db);
+    let job = base::job(&store);
+    let parent = base::add(&store, &job, &["a"], &[]).unwrap()["a"].clone();
+    let old = store.get(&parent).unwrap().contract;
+    let mut bad = child_plain();
+    bad.objective.clear();
+    let error = store
+        .delegate(&parent, &bad, "bad-objective", "ada", None)
+        .unwrap_err();
+    assert!(matches!(error, StoreError::Invalid(_)), "{error:?}");
+    let error = store.amend(&parent, &bad).unwrap_err();
+    assert!(matches!(error, StoreError::Invalid(_)), "{error:?}");
+    let mut zero_timeout = child_plain();
+    zero_timeout.validation = vec![ai_council::models::ValidationCommand {
+        run: "true".to_string(),
+        timeout: 0,
+        must_match: None,
+    }];
+    let error = store.amend(&parent, &zero_timeout).unwrap_err();
+    assert!(matches!(error, StoreError::Invalid(_)), "{error:?}");
+    assert_eq!(store.tasks(None, &[]).unwrap().len(), 1);
+    assert_eq!(store.get(&parent).unwrap().contract, old);
+}
+
+#[test]
+fn test_submit_keeps_graph_key_order() {
+    let (_folder, db) = base::db();
+    let store = base::store(&db);
+    let job = base::job(&store);
+    let keys = ["z", "a", "m", "b"];
+    let graph = TaskGraph {
+        tasks: keys
+            .iter()
+            .map(|key| TaskSpec {
+                key: (*key).to_string(),
+                depends_on: Vec::new(),
+                priority: 0,
+                contract: child_plain(),
+            })
+            .collect(),
+    };
+    let ids = store.submit(&job.id, &graph).unwrap();
+    let order: Vec<String> = ids.keys().cloned().collect();
+    assert_eq!(order, keys);
 }
 
 #[derive(Debug, thiserror::Error)]

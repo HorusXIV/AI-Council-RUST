@@ -2,7 +2,7 @@
 //!
 //! Jobs, tasks, dependencies, leases and attempts. Every change is one transaction and leaves an event.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::str::FromStr;
 use std::sync::LazyLock;
@@ -12,6 +12,7 @@ use rusqlite::ToSql;
 use serde_json::{json, Value as JsonValue};
 
 use crate::compat;
+use crate::config::OrderedMap;
 use crate::db::{Database, DbError, EventAt, Row};
 use crate::models::{
     new_id, now, Author, Budget, DataPolicy, Job, JobState, Level, Outcome, PullState, Task,
@@ -112,6 +113,12 @@ fn invalid(error: impl ToString) -> StoreError {
 fn parse_json<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, StoreError> {
     let value: JsonValue = serde_json::from_str(text).map_err(invalid)?;
     crate::models::parse(value).map_err(invalid)
+}
+
+fn checked<T: serde::Serialize + serde::de::DeserializeOwned>(
+    value: &T,
+) -> Result<T, StoreError> {
+    crate::models::parse(serde_json::to_value(value).map_err(invalid)?).map_err(invalid)
 }
 
 fn task_from_row(row: &Row) -> Result<Task, StoreError> {
@@ -274,6 +281,8 @@ impl TaskStore {
         })
     }
 
+    /// Deliberate difference from Python: the job must exist, so an unknown or empty id cannot cancel
+    /// tasks of other jobs or leave a job-state event for a job that is not there.
     pub fn cancel_job(&self, job_id: &str, reason: &str) -> Result<(), StoreError> {
         self.db.tx(|| -> Result<(), StoreError> {
             self.job(job_id)?;
@@ -301,12 +310,15 @@ impl TaskStore {
         &self,
         job_id: &str,
         graph: &TaskGraph,
-    ) -> Result<HashMap<String, String>, StoreError> {
-        validate_graph(graph)?;
+    ) -> Result<OrderedMap<String>, StoreError> {
+        let graph = checked(graph)?;
         let job = self.job(job_id)?;
         let mut ids: HashMap<String, String> = HashMap::new();
+        let mut ordered = OrderedMap::new();
         for spec in &graph.tasks {
-            ids.insert(spec.key.clone(), new_id("t"));
+            let id = new_id("t");
+            ids.insert(spec.key.clone(), id.clone());
+            ordered.insert(spec.key.clone(), id);
         }
         self.db.tx(|| -> Result<(), StoreError> {
             for spec in &graph.tasks {
@@ -344,7 +356,7 @@ impl TaskStore {
             }
             Ok(())
         })?;
-        Ok(ids)
+        Ok(ordered)
     }
 
     /// A child task requested by an agent. It can only ever have less authority than its parent.
@@ -542,8 +554,9 @@ impl TaskStore {
         dedupe_key: Option<&str>,
         not_before: f64,
     ) -> Result<(), StoreError> {
+        let contract = checked(contract)?;
         let at = now();
-        let contract_json = serde_json::to_string(contract).map_err(invalid)?;
+        let contract_json = serde_json::to_string(&contract).map_err(invalid)?;
         let mut values = vec![
             ("id", text(task_id)),
             ("job_id", text(job_id)),
@@ -569,7 +582,7 @@ impl TaskStore {
                 task: Some(task_id.to_string()),
                 agent: None,
             },
-            json!({"objective": contract.objective}),
+            json!({"objective": &contract.objective}),
         )?;
         Ok(())
     }
@@ -601,6 +614,8 @@ impl TaskStore {
         task_from_row(&row)
     }
 
+    /// Deliberate difference from Python: `Some("")` filters by an empty job id instead of meaning all jobs;
+    /// use `None` for all jobs.
     pub fn tasks(
         &self,
         job_id: Option<&str>,
@@ -819,7 +834,8 @@ impl TaskStore {
     /// Replace the contract of a task. Only for the office itself; it checks before what may change.
     pub fn amend(&self, task_id: &str, contract: &TaskContract) -> Result<(), StoreError> {
         self.db.tx(|| -> Result<(), StoreError> {
-            let json = serde_json::to_string(contract).map_err(invalid)?;
+            let contract = checked(contract)?;
+            let json = serde_json::to_string(&contract).map_err(invalid)?;
             self.db.execute(
                 "UPDATE tasks SET contract = ? WHERE id = ?",
                 &[&json, &task_id],
@@ -1285,71 +1301,6 @@ impl TaskStore {
         })?;
         Ok(done)
     }
-}
-
-fn python_str_list<'a>(items: impl IntoIterator<Item = &'a str>) -> String {
-    let rendered: Vec<String> = items.into_iter().map(compat::repr_str).collect();
-    format!("[{}]", rendered.join(", "))
-}
-
-fn validate_graph(graph: &TaskGraph) -> Result<(), StoreError> {
-    let count = graph.tasks.len();
-    if count < 1 {
-        return Err(StoreError::Invalid(format!(
-            "List should have at least 1 item after validation, not {count}"
-        )));
-    }
-    if count > 200 {
-        return Err(StoreError::Invalid(format!(
-            "List should have at most 200 items after validation, not {count}"
-        )));
-    }
-    let mut deps: BTreeMap<&str, &[String]> = BTreeMap::new();
-    for task in &graph.tasks {
-        deps.insert(&task.key, &task.depends_on);
-    }
-    if deps.len() != graph.tasks.len() {
-        return Err(StoreError::Invalid(
-            "task keys must be unique".to_string(),
-        ));
-    }
-    let missing: BTreeSet<&str> = deps
-        .values()
-        .flat_map(|dependencies| dependencies.iter().map(String::as_str))
-        .filter(|dependency| !deps.contains_key(dependency))
-        .collect();
-    if !missing.is_empty() {
-        return Err(StoreError::Invalid(format!(
-            "unknown dependencies: {}",
-            python_str_list(missing.iter().copied())
-        )));
-    }
-    let mut done: BTreeSet<&str> = BTreeSet::new();
-    while done.len() < deps.len() {
-        let ready: Vec<&str> = deps
-            .iter()
-            .filter(|(key, dependencies)| {
-                !done.contains(*key)
-                    && dependencies
-                        .iter()
-                        .all(|dependency| done.contains(dependency.as_str()))
-            })
-            .map(|(key, _)| *key)
-            .collect();
-        if ready.is_empty() {
-            let remaining: BTreeSet<&str> = deps
-                .keys()
-                .copied()
-                .filter(|key| !done.contains(key))
-                .collect();
-            return Err(StoreError::Invalid(format!(
-                "circular dependency among: {}",
-                python_str_list(remaining.iter().copied())
-            )));
-        }
-        done.extend(ready);
-    }
-    Ok(())
 }
 
 pub fn job_from(

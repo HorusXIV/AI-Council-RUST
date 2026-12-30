@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::env;
 use std::fmt;
 use std::fs;
@@ -341,7 +340,7 @@ pub fn add(
     job: &Job,
     names: &[&str],
     specs: &[(&str, JsonValue)],
-) -> Result<HashMap<String, String>, AddError> {
+) -> Result<OrderedMap<String>, AddError> {
     let all_names: Vec<&str> = names
         .iter()
         .copied()
