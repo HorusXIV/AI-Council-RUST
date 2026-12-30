@@ -11,12 +11,12 @@ use std::convert::Infallible;
 use std::fs::{self, OpenOptions};
 use std::future::Future;
 use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::LazyLock;
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -103,9 +103,19 @@ pub fn access_key(settings: &Settings) -> Result<String, io::Error> {
             Err(error) => return Err(error),
         }
         let draft = path.with_file_name(format!("web.key.{}", std::process::id()));
+        match fs::remove_file(&draft) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
         let mut options = OpenOptions::new();
-        options.write(true).create(true).truncate(true).mode(0o600);
-        let mut file = options.open(&draft)?;
+        options.write(true).create_new(true).mode(0o600);
+        let mut file = match options.open(&draft) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        };
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
         let mut random = [0u8; 32];
         getrandom::fill(&mut random).map_err(io::Error::other)?;
         let token = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(random);
@@ -315,6 +325,12 @@ enum ScanState {
     Discard,
 }
 
+#[derive(Clone, Copy)]
+enum ResponseState {
+    Head,
+    Body(u64),
+}
+
 fn trim_ascii(bytes: &[u8]) -> &[u8] {
     let mut start = 0;
     let mut end = bytes.len();
@@ -341,11 +357,18 @@ struct TimedIo {
     is_post: bool,
     content_length_count: usize,
     content_length_invalid: bool,
+    content_length_mismatch: bool,
     content_length: u64,
     has_transfer_encoding: bool,
     chunked: bool,
     pending: Vec<u8>,
     pending_offset: usize,
+    request_stop: bool,
+    in_flight: bool,
+    backlog: Vec<u8>,
+    read_waker: Option<Waker>,
+    response_state: ResponseState,
+    response_head: Vec<u8>,
     reject_response: Option<Vec<u8>>,
     reject_offset: usize,
     finished: bool,
@@ -367,11 +390,18 @@ impl TimedIo {
             is_post: false,
             content_length_count: 0,
             content_length_invalid: false,
+            content_length_mismatch: false,
             content_length: 0,
             has_transfer_encoding: false,
             chunked: false,
             pending: Vec::new(),
             pending_offset: 0,
+            request_stop: false,
+            in_flight: false,
+            backlog: Vec::new(),
+            read_waker: None,
+            response_state: ResponseState::Head,
+            response_head: Vec::new(),
             reject_response: None,
             reject_offset: 0,
             finished: false,
@@ -384,6 +414,7 @@ impl TimedIo {
         self.is_post = false;
         self.content_length_count = 0;
         self.content_length_invalid = false;
+        self.content_length_mismatch = false;
         self.content_length = 0;
         self.has_transfer_encoding = false;
         self.chunked = false;
@@ -426,7 +457,13 @@ impl TimedIo {
                 None
             };
             match parsed {
-                Some(length) => self.content_length = length,
+                Some(length) => {
+                    if self.content_length_count == 1 {
+                        self.content_length = length;
+                    } else if !self.content_length_invalid && length != self.content_length {
+                        self.content_length_mismatch = true;
+                    }
+                }
                 None => self.content_length_invalid = true,
             }
         }
@@ -448,6 +485,7 @@ impl TimedIo {
         let chunked = self.chunked;
         let length_count = self.content_length_count;
         let length_invalid = self.content_length_invalid;
+        let length_mismatch = self.content_length_mismatch;
         let length = self.content_length;
         let mut block = std::mem::take(&mut self.request_line);
         for (line, is_length) in std::mem::take(&mut self.header_lines) {
@@ -471,9 +509,11 @@ impl TimedIo {
             }
         } else if length_count == 0 {
             self.state = ScanState::RequestLine;
-        } else if length_count == 1 && !length_invalid {
+            self.request_stop = true;
+        } else if !length_invalid && !length_mismatch {
             if length == 0 {
                 self.state = ScanState::RequestLine;
+                self.request_stop = true;
             } else {
                 self.state = ScanState::Body(length);
             }
@@ -525,6 +565,7 @@ impl TimedIo {
                 if remaining <= 1 {
                     self.state = ScanState::RequestLine;
                     self.line_len = 0;
+                    self.request_stop = true;
                 } else {
                     self.state = ScanState::Body(remaining - 1);
                 }
@@ -585,6 +626,7 @@ impl TimedIo {
                         if line == b"\n" || line == b"\r\n" {
                             self.state = ScanState::RequestLine;
                             self.line_len = 0;
+                            self.request_stop = true;
                         }
                     }
                 }
@@ -594,12 +636,65 @@ impl TimedIo {
         }
     }
 
-    fn process_input(&mut self, data: &[u8]) {
-        for &byte in data {
+    fn process_bytes(&mut self, data: &[u8]) {
+        for (index, &byte) in data.iter().enumerate() {
             self.scan_byte(byte);
             if self.reject_response.is_some() || self.finished {
                 break;
             }
+            if self.request_stop {
+                if index + 1 < data.len() {
+                    self.backlog.extend_from_slice(&data[index + 1..]);
+                }
+                break;
+            }
+        }
+        if self.request_stop {
+            self.request_stop = false;
+            self.in_flight = true;
+        }
+    }
+
+    fn response_written(&mut self, data: &[u8]) {
+        if !self.in_flight || data.is_empty() {
+            return;
+        }
+        match self.response_state {
+            ResponseState::Head => {
+                self.response_head.extend_from_slice(data);
+                let Some(position) = self
+                    .response_head
+                    .windows(4)
+                    .position(|window| window == b"\r\n\r\n")
+                else {
+                    return;
+                };
+                let body_length = response_body_length(&self.response_head[..position]);
+                let extra = (self.response_head.len() - position - 4) as u64;
+                if extra >= body_length {
+                    self.response_complete();
+                } else {
+                    self.response_state = ResponseState::Body(body_length - extra);
+                    self.response_head.clear();
+                }
+            }
+            ResponseState::Body(remaining) => {
+                let written = data.len() as u64;
+                if written >= remaining {
+                    self.response_complete();
+                } else {
+                    self.response_state = ResponseState::Body(remaining - written);
+                }
+            }
+        }
+    }
+
+    fn response_complete(&mut self) {
+        self.in_flight = false;
+        self.response_state = ResponseState::Head;
+        self.response_head.clear();
+        if let Some(waker) = self.read_waker.take() {
+            waker.wake();
         }
     }
 
@@ -723,10 +818,19 @@ impl AsyncRead for TimedIo {
             if buf.remaining() == 0 {
                 return Poll::Ready(Ok(()));
             }
+            let this = self.as_mut().get_mut();
+            if this.in_flight {
+                this.read_waker = Some(cx.waker().clone());
+                return Poll::Pending;
+            }
+            if !this.backlog.is_empty() {
+                let data = std::mem::take(&mut this.backlog);
+                this.process_bytes(&data);
+                continue;
+            }
             let mut scratch = [0u8; 8192];
             let mut read_buf = ReadBuf::new(&mut scratch);
-            let result = Pin::new(&mut self.inner).poll_read(cx, &mut read_buf);
-            let this = self.as_mut().get_mut();
+            let result = Pin::new(&mut this.inner).poll_read(cx, &mut read_buf);
             match this.poll_read_with_timeout(cx, result) {
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
@@ -736,7 +840,7 @@ impl AsyncRead for TimedIo {
                         this.finished = true;
                         return Poll::Ready(Ok(()));
                     }
-                    this.process_input(filled);
+                    this.process_bytes(filled);
                 }
             }
         }
@@ -749,8 +853,15 @@ impl AsyncWrite for TimedIo {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        let result = Pin::new(&mut self.inner).poll_write(cx, buf);
-        self.poll_with_timeout(cx, result)
+        let this = self.as_mut().get_mut();
+        let result = Pin::new(&mut this.inner).poll_write(cx, buf);
+        match this.poll_with_timeout(cx, result) {
+            Poll::Ready(Ok(written)) => {
+                this.response_written(&buf[..written]);
+                Poll::Ready(Ok(written))
+            }
+            other => other,
+        }
     }
 
     fn poll_write_vectored(
@@ -758,8 +869,23 @@ impl AsyncWrite for TimedIo {
         cx: &mut Context<'_>,
         bufs: &[io::IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
-        let result = Pin::new(&mut self.inner).poll_write_vectored(cx, bufs);
-        self.poll_with_timeout(cx, result)
+        let this = self.as_mut().get_mut();
+        let result = Pin::new(&mut this.inner).poll_write_vectored(cx, bufs);
+        match this.poll_with_timeout(cx, result) {
+            Poll::Ready(Ok(written)) => {
+                let mut left = written;
+                for buf in bufs {
+                    if left == 0 {
+                        break;
+                    }
+                    let amount = left.min(buf.len());
+                    this.response_written(&buf[..amount]);
+                    left -= amount;
+                }
+                Poll::Ready(Ok(written))
+            }
+            other => other,
+        }
     }
 
     fn is_write_vectored(&self) -> bool {
@@ -792,6 +918,7 @@ async fn serve_connection(
     });
     let mut builder = hyper::server::conn::http1::Builder::new();
     builder.timer(TokioTimer::new());
+    builder.header_read_timeout(None);
     builder.max_headers(99);
     builder.max_buf_size(100 * MAX_HEADER_LINE + 8192);
     {
@@ -982,6 +1109,27 @@ fn build_response(reply: Reply) -> HttpResponse {
     builder
         .body(body_from(Bytes::new()))
         .expect("valid response")
+}
+
+fn response_body_length(head: &[u8]) -> u64 {
+    let text = String::from_utf8_lossy(head);
+    let mut lines = text.split("\r\n");
+    let status = lines
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse::<u16>().ok())
+        .unwrap_or(0);
+    if status == 304 || status == 204 || (100..200).contains(&status) {
+        return 0;
+    }
+    for line in lines {
+        if let Some((name, value)) = line.split_once(':') {
+            if name.eq_ignore_ascii_case("content-length") {
+                return value.trim().parse::<u64>().unwrap_or(0);
+            }
+        }
+    }
+    0
 }
 
 fn request_line_too_large_response() -> Vec<u8> {

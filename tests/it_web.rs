@@ -755,3 +755,111 @@ async fn test_a_comma_content_length_gets_the_json_refusal() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn test_key_draft_symlink_is_not_followed() {
+    local(async {
+        let (root, settings) = settings_with_state();
+        let state = root.path().join("state");
+        let victim = root.path().join("victim.txt");
+        fs::write(&victim, b"original").unwrap();
+        let draft = state.join(format!("web.key.{}", std::process::id()));
+        std::os::unix::fs::symlink(&victim, &draft).unwrap();
+        let page = Page::new(Rc::clone(&settings), None).expect("bind web page");
+        assert_eq!(fs::read(&victim).unwrap(), b"original");
+        assert!(!page.key.is_empty());
+        assert!(!draft.exists());
+        page.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_an_existing_key_draft_is_replaced_safely() {
+    local(async {
+        let (root, settings) = settings_with_state();
+        let state = root.path().join("state");
+        let draft = state.join(format!("web.key.{}", std::process::id()));
+        fs::write(&draft, b"old key").unwrap();
+        fs::set_permissions(&draft, fs::Permissions::from_mode(0o644)).unwrap();
+        let page = Page::new(Rc::clone(&settings), None).expect("bind web page");
+        assert_ne!(page.key, "old key");
+        assert!(!draft.exists());
+        let mode = fs::metadata(state.join("web.key"))
+            .expect("key file")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+        page.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_pipelined_request_before_a_refused_one_is_processed() {
+    local(async {
+        let (root, settings) = settings_with_state();
+        let page = Page::new(Rc::clone(&settings), None).expect("bind web page");
+        page.start().expect("start web page");
+        let db = Rc::new(Database::open(&settings.database()).expect("open database"));
+        let port = page.port;
+        let body = br#"{"action":"pause"}"#;
+        let mut combined = format!(
+            "POST /api/action HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Council-Key: {}\r\n\
+             Origin: http://127.0.0.1:{port}\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\n\r\n",
+            page.key,
+            body.len()
+        )
+        .into_bytes();
+        combined.extend_from_slice(body);
+        combined.extend_from_slice(
+            format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n").as_bytes(),
+        );
+        for index in 0..100 {
+            combined.extend_from_slice(format!("X-H{index}: v\r\n").as_bytes());
+        }
+        combined.extend_from_slice(b"\r\n");
+        let text = raw_request(port, &combined).await;
+        assert!(text.starts_with("HTTP/1.1 200"), "{text:?}");
+        assert_eq!(db.flag("paused").unwrap().as_deref(), Some("1"));
+
+        let mut get_combined = format!(
+            "GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\nGET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+        )
+        .into_bytes();
+        for index in 0..100 {
+            get_combined.extend_from_slice(format!("X-H{index}: v\r\n").as_bytes());
+        }
+        get_combined.extend_from_slice(b"\r\n");
+        let text = raw_request(port, &get_combined).await;
+        assert!(text.starts_with("HTTP/1.1 200"), "{text:?}");
+        assert!(text.contains("HTTP/1.1 431"), "{text:?}");
+
+        page.shutdown().await;
+        drop(db);
+        drop(root);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_duplicate_zero_content_lengths_do_not_disable_limits() {
+    local(async {
+        let fixture = page_fixture();
+        let port = fixture.page.port;
+        let mut request = format!(
+            "GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 0\r\nContent-Length: 0\r\n\r\n\
+             GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Pad: "
+        )
+        .into_bytes();
+        request.extend(std::iter::repeat_n(b'a', 70_000));
+        request.extend_from_slice(b"\r\n\r\n");
+        let text = raw_request(port, &request).await;
+        assert!(text.starts_with("HTTP/1.1 200"), "{text:?}");
+        assert!(text.contains("HTTP/1.1 431"), "{text:?}");
+        fixture.page.shutdown().await;
+    })
+    .await;
+}
