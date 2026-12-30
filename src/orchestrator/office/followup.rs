@@ -26,7 +26,7 @@ use crate::orchestrator::states;
 use crate::orchestrator::store::{MAX_REASON, TaskFields};
 use crate::security::writing::{self, ApplyError};
 use crate::validation::review::{parse_verdict, required_review};
-use crate::workspace::{Shown, WorkspaceError};
+use crate::workspace::WorkspaceError;
 
 use super::{
     ADVISERS, MISTAKE, OfficeError, Orchestrator, RESCUED, STUCK, WITHOUT_MEMORY,
@@ -55,12 +55,6 @@ fn os_strerror(error: &std::io::Error) -> String {
             .to_string_lossy()
             .into_owned()
     }
-}
-
-async fn changed(job_id: &str, task: &Task, workspaces: &crate::workspace::Workspaces) -> Result<Shown, OfficeError> {
-    let integration = crate::workspace::Workspaces::branch(job_id, None);
-    let branch = crate::workspace::Workspaces::branch(job_id, Some(&task.id));
-    Ok(workspaces.shown(job_id, &integration, &branch).await?)
 }
 
 struct ApprovalStep {
@@ -618,7 +612,7 @@ impl Orchestrator {
         };
         if need == ReviewNeed::Premium {
             let report = self.store.last_validation(&task.id)?;
-            let shown = changed(&task.job_id, &task, &self.workspaces).await?;
+            let shown = self.change(&task).await?;
             match prompts::review(
                 reviewer,
                 &task,
@@ -1127,7 +1121,7 @@ impl Orchestrator {
             office: self,
             task_id,
         };
-        match step.await {
+        match super::run::isolate(step).await {
             Ok(()) => Ok(()),
             Err(error) => {
                 log::error!("following up on {task_id}: {error}");
