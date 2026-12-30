@@ -6,8 +6,8 @@ use std::path::Path;
 
 use ai_council::models::{TaskContract, TaskKind, Violation, parse};
 use ai_council::security::protected::{
-    Change, GITLINK, REMOVED, SYMLINK, check_changes, has_key, is_narrower, key_lines, redact,
-    scan_worktree, secret_files,
+    Change, GITLINK, REMOVED, SYMLINK, check_changes, has_key, is_narrower, key_lines, matches,
+    redact, scan_worktree, secret_files,
 };
 use serde_json::{Value, json};
 
@@ -486,6 +486,32 @@ fn a_lock_file_can_still_be_an_acceptance_file() {
         "acceptance_paths": ["Cargo.lock"],
     }));
     assert!(!check_changes(&[change("Cargo.lock")], &judged).0.is_empty());
+}
+
+#[test]
+fn character_ranges_match_as_in_python() {
+    assert_eq!(matches("b", ["[a-z]"]), Some("[a-z]".to_string()));
+    assert_eq!(matches("B", ["[a-z]"]), Some("[a-z]".to_string()));
+    assert_eq!(matches("0", ["[a-z]"]), None);
+    assert_eq!(matches("5", ["[0-9]"]), Some("[0-9]".to_string()));
+    assert_eq!(matches("a", ["[!a-z]"]), None);
+    assert_eq!(matches("5", ["[!a-z]"]), Some("[!a-z]".to_string()));
+}
+
+#[test]
+fn links_are_not_followed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let outside = tempfile::tempdir().unwrap();
+    let link = "gitdir: /x\n";
+    fs::write(root.join(".git"), link).unwrap();
+    fs::write(outside.path().join(".env"), "").unwrap();
+    fs::create_dir_all(outside.path().join(".git").join("objects")).unwrap();
+    fs::create_dir_all(outside.path().join(".git").join("refs")).unwrap();
+    fs::write(outside.path().join(".git").join("HEAD"), "").unwrap();
+    std::os::unix::fs::symlink(outside.path(), root.join("link")).unwrap();
+    assert!(secret_files(root).is_empty());
+    assert_eq!(scan_worktree(root, link), []);
 }
 
 #[test]

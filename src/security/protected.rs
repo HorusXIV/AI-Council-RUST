@@ -585,9 +585,9 @@ fn translate_fnmatch(part: &str, out: &mut String) {
             if j >= n {
                 out.push_str("\\[");
             } else {
-                let mut stuff: Vec<char> = chars[i..j].to_vec();
-                if !stuff.contains(&'-') {
-                    // no ranges
+                let stuff: Vec<char> = chars[i..j].to_vec();
+                let chunks: Vec<Vec<char>> = if !stuff.contains(&'-') {
+                    vec![stuff.clone()]
                 } else {
                     let mut chunks: Vec<Vec<char>> = Vec::new();
                     let mut k = if chars[i] == '!' { i + 2 } else { i + 1 };
@@ -620,37 +620,31 @@ fn translate_fnmatch(part: &str, out: &mut String) {
                         }
                         k -= 1;
                     }
-                    let mut rebuilt = Vec::new();
-                    for (index, item) in chunks.iter().enumerate() {
-                        if index > 0 {
-                            rebuilt.push('-');
-                        }
-                        rebuilt.extend(item.iter().copied());
-                    }
-                    stuff = rebuilt;
-                }
+                    chunks
+                };
                 i = j + 1;
-                if stuff.is_empty() {
+                let mut rendered = String::new();
+                for (index, item) in chunks.iter().enumerate() {
+                    if index > 0 {
+                        rendered.push('-');
+                    }
+                    for ch in item {
+                        push_class_literal(*ch, &mut rendered);
+                    }
+                }
+                if stuff.is_empty() || rendered.is_empty() {
                     // Empty range: never match.
                     out.push_str("[^\\s\\S]");
                 } else if stuff == ['!'] {
                     // Negated empty range: match any character.
                     out.push('.');
                 } else {
-                    let mut rendered = String::new();
-                    for ch in &stuff {
-                        push_class_literal(*ch, &mut rendered);
-                    }
                     if rendered.starts_with('!') {
                         rendered.replace_range(0..1, "^");
                     }
-                    if rendered.is_empty() {
-                        out.push_str("[^\\s\\S]");
-                    } else {
-                        out.push('[');
-                        out.push_str(&rendered);
-                        out.push(']');
-                    }
+                    out.push('[');
+                    out.push_str(&rendered);
+                    out.push(']');
                 }
             }
         } else {
