@@ -1,4 +1,6 @@
+use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
@@ -167,16 +169,85 @@ fn test_command_line_arguments_match_the_reference() {
         let normalized: Vec<String> = actual
             .into_iter()
             .map(|arg| {
+                let arg = arg.into_string().expect("fixture argument is UTF-8");
                 arg.replace(&files_text, "{FILES}")
                     .replace(&root_text, "{TMP}")
             })
             .collect();
+        let name = fixture.name.clone();
         assert_eq!(
-            normalized, fixture.expected_argv,
-            "arguments differ for {}",
-            fixture.name
+            without_host_specific(normalized),
+            without_host_specific(fixture.expected_argv),
+            "arguments differ for {name}"
         );
     }
+}
+
+fn is_host_specific(args: &[String], index: usize) -> bool {
+    if index + 2 >= args.len() {
+        return false;
+    }
+    let flag = &args[index];
+    let source = &args[index + 1];
+    let target = &args[index + 2];
+    if flag == "--ro-bind-try"
+        && source == target
+        && source.starts_with("/etc/java-")
+        && source.ends_with("-openjdk")
+    {
+        return true;
+    }
+    if flag == "--ro-bind" {
+        let certificate = source.ends_with("/packages/registries.pem")
+            || source.ends_with("/packages/cacerts");
+        let trusted = target == "/etc/ssl/certs/ca-certificates.crt"
+            || target == "/etc/ssl/certs/java/cacerts";
+        if certificate && trusted {
+            return true;
+        }
+    }
+    false
+}
+
+fn without_host_specific(args: Vec<String>) -> Vec<String> {
+    let mut kept = Vec::with_capacity(args.len());
+    let mut index = 0;
+    while index < args.len() {
+        if is_host_specific(&args, index) {
+            index += 3;
+        } else {
+            kept.push(args[index].clone());
+            index += 1;
+        }
+    }
+    kept
+}
+
+#[test]
+fn test_invalid_utf8_secret_name_is_preserved() {
+    let temp = tempfile::tempdir().expect("create workspace");
+    let workspace = temp.path().join("workspace");
+    fs::create_dir(&workspace).expect("create workspace folder");
+    let mut name = OsString::from("secret-");
+    name.push(OsStr::from_bytes(b"\xff.key"));
+    fs::write(workspace.join(&name), "KEY\n").expect("write secret");
+    let box_ = Sandbox {
+        workspace: workspace.clone(),
+        writable: true,
+        ..Default::default()
+    };
+    let argv = command_line(&box_, &[], "aic-invalid.scope", "aictest.slice", 30.0);
+    let mut expected = OsString::from("/work/");
+    expected.push(&name);
+    let destinations: Vec<&OsString> = argv
+        .iter()
+        .filter(|arg| arg.as_os_str().as_bytes().ends_with(name.as_bytes()))
+        .collect();
+    assert_eq!(destinations.len(), 1, "secret mount not found");
+    assert_eq!(
+        destinations[0].as_os_str().as_bytes(),
+        expected.as_os_str().as_bytes()
+    );
 }
 
 #[tokio::test]
@@ -220,4 +291,61 @@ async fn test_supervise_truncates_after_the_limit() {
     assert!(result.truncated);
     assert_eq!(result.exit_code, 124);
     assert_ne!(result.output, "");
+}
+
+#[tokio::test]
+async fn test_supervise_does_not_start_when_already_cancelled() {
+    let temp = tempfile::tempdir().expect("create marker folder");
+    let marker = temp.path().join("started");
+    let argv = vec![
+        "sh".to_string(),
+        "-c".to_string(),
+        format!("touch {}", marker.display()),
+    ];
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let result = supervise(
+        &argv,
+        "aic-cancelled.scope",
+        10.0,
+        1000,
+        &[],
+        None,
+        cancel,
+    )
+    .await
+    .expect("cancelled result");
+    assert!(!marker.exists(), "command started after cancellation");
+    assert_ne!(result.exit_code, 0);
+}
+
+#[tokio::test]
+async fn test_dropping_supervise_ends_the_process_tree() {
+    let long = format!("9{}", std::process::id());
+    let argv = vec![
+        "sh".to_string(),
+        "-c".to_string(),
+        format!("sleep {long} & sleep {long}"),
+    ];
+    let future = supervise(
+        &argv,
+        "aic-dropped.scope",
+        30.0,
+        1000,
+        &[],
+        None,
+        CancellationToken::new(),
+    );
+    let ended = tokio::time::timeout(std::time::Duration::from_millis(300), future).await;
+    assert!(ended.is_err(), "supervise ended before being dropped");
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let output = std::process::Command::new("pgrep")
+        .args(["-f", &format!("sleep {long}")])
+        .output()
+        .expect("run pgrep");
+    assert!(
+        output.stdout.is_empty(),
+        "still running: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
 }

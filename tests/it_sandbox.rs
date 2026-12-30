@@ -6,6 +6,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use ai_council::security::sandbox::{
@@ -35,17 +36,36 @@ fn work() -> Work {
     }
 }
 
+fn user_session_available() -> bool {
+    Command::new("systemctl")
+        .args(["--user", "show-environment"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
 fn unavailable() -> bool {
-    if base::sandbox_available() {
-        return false;
-    }
     let missing = base::missing_tools();
     if !missing.is_empty() {
         println!("skipped: not installed: {}", missing.join(", "));
-    } else {
-        println!("skipped: no user session");
+        return true;
     }
-    true
+    if !base::user_session_available() || !user_session_available() {
+        println!("skipped: no user session");
+        return true;
+    }
+    false
+}
+
+fn slice() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    format!(
+        "aictest{}-{}.slice",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )
 }
 
 async fn run_command(
@@ -54,7 +74,7 @@ async fn run_command(
     timeout: f64,
     cancel: CancellationToken,
 ) -> Result<Completed, SandboxUnavailable> {
-    run(box_, command, timeout, &base::slice(), None, cancel).await
+    run(box_, command, timeout, &slice(), None, cancel).await
 }
 
 async fn sh(box_: &Sandbox, command: &str, timeout: f64) -> Completed {
@@ -283,7 +303,7 @@ async fn test_cancellation_and_kill_switch() {
         return;
     }
     let w = work();
-    let slice = base::slice();
+    let slice = slice();
     let long = format!("sleep 9{}", std::process::id());
     let cancel = CancellationToken::new();
     let token = cancel.clone();
@@ -315,7 +335,7 @@ async fn test_cancellation_and_kill_switch() {
         .await
     });
     tokio::time::sleep(Duration::from_secs(1)).await;
-    kill_all(&slice).await;
+    kill_all(&slice).await.expect("kill sandboxes");
     let result = tokio::time::timeout(Duration::from_secs(10), task)
         .await
         .expect("task ended")

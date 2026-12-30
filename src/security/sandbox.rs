@@ -3,6 +3,7 @@
 //! Runs untrusted commands without network, home directory or credentials, and with hard resource limits.
 
 use std::env;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
@@ -11,8 +12,10 @@ use std::process::Stdio;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
+use nix::errno::Errno;
 use nix::fcntl::{FcntlArg, OFlag, fcntl};
-use nix::unistd::{pipe2, read};
+use nix::sys::signal::{Signal, kill};
+use nix::unistd::{Pid, pipe2, read};
 use serde::de::Deserializer;
 use serde::{Deserialize, Serialize};
 use tokio::io::unix::AsyncFd;
@@ -285,8 +288,11 @@ pub fn scope(lim: &Limits, unit: &str, slice_: &str, timeout: f64) -> Vec<String
     ]
 }
 
-fn path_text(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
+fn work_path(relative: impl AsRef<Path>) -> OsString {
+    let mut path = OsString::from(WORK);
+    path.push("/");
+    path.push(relative.as_ref().as_os_str());
+    path
 }
 
 fn java_etc_entries() -> Vec<String> {
@@ -317,54 +323,54 @@ pub fn command_line(
     unit: &str,
     slice_: &str,
     timeout: f64,
-) -> Vec<String> {
+) -> Vec<OsString> {
     let lim = &box_.limits;
     let tmp_size = i128::from(lim.tmp_mb) * 1024 * 1024;
-    let mut b: Vec<String> = vec![
-        "bwrap".to_string(),
-        "--unshare-all".to_string(),
-        "--unshare-user".to_string(),
-        "--disable-userns".to_string(),
-        "--die-with-parent".to_string(),
-        "--new-session".to_string(),
-        "--cap-drop".to_string(),
-        "ALL".to_string(),
-        "--hostname".to_string(),
-        "sandbox".to_string(),
-        "--clearenv".to_string(),
-        "--ro-bind".to_string(),
-        "/usr".to_string(),
-        "/usr".to_string(),
-        "--symlink".to_string(),
-        "usr/bin".to_string(),
-        "/bin".to_string(),
-        "--symlink".to_string(),
-        "usr/sbin".to_string(),
-        "/sbin".to_string(),
-        "--symlink".to_string(),
-        "usr/lib".to_string(),
-        "/lib".to_string(),
-        "--symlink".to_string(),
-        "usr/lib64".to_string(),
-        "/lib64".to_string(),
-        "--proc".to_string(),
-        "/proc".to_string(),
-        "--dev".to_string(),
-        "/dev".to_string(),
-        "--size".to_string(),
-        tmp_size.to_string(),
-        "--tmpfs".to_string(),
-        "/tmp".to_string(),
-        "--dir".to_string(),
-        "/run".to_string(),
-        "--dir".to_string(),
-        "/etc".to_string(),
-        "--ro-bind".to_string(),
-        path_text(&FILES.join("passwd")),
-        "/etc/passwd".to_string(),
-        "--ro-bind".to_string(),
-        path_text(&FILES.join("entry.py")),
-        "/opt/council/entry.py".to_string(),
+    let mut b: Vec<OsString> = vec![
+        "bwrap".into(),
+        "--unshare-all".into(),
+        "--unshare-user".into(),
+        "--disable-userns".into(),
+        "--die-with-parent".into(),
+        "--new-session".into(),
+        "--cap-drop".into(),
+        "ALL".into(),
+        "--hostname".into(),
+        "sandbox".into(),
+        "--clearenv".into(),
+        "--ro-bind".into(),
+        "/usr".into(),
+        "/usr".into(),
+        "--symlink".into(),
+        "usr/bin".into(),
+        "/bin".into(),
+        "--symlink".into(),
+        "usr/sbin".into(),
+        "/sbin".into(),
+        "--symlink".into(),
+        "usr/lib".into(),
+        "/lib".into(),
+        "--symlink".into(),
+        "usr/lib64".into(),
+        "/lib64".into(),
+        "--proc".into(),
+        "/proc".into(),
+        "--dev".into(),
+        "/dev".into(),
+        "--size".into(),
+        tmp_size.to_string().into(),
+        "--tmpfs".into(),
+        "/tmp".into(),
+        "--dir".into(),
+        "/run".into(),
+        "--dir".into(),
+        "/etc".into(),
+        "--ro-bind".into(),
+        FILES.join("passwd").as_os_str().to_os_string(),
+        "/etc/passwd".into(),
+        "--ro-bind".into(),
+        FILES.join("entry.py").as_os_str().to_os_string(),
+        "/opt/council/entry.py".into(),
     ];
     for name in ETC
         .iter()
@@ -372,55 +378,55 @@ pub fn command_line(
         .chain(java_etc_entries())
     {
         b.extend([
-            "--ro-bind-try".to_string(),
-            format!("/etc/{name}"),
-            format!("/etc/{name}"),
+            "--ro-bind-try".into(),
+            format!("/etc/{name}").into(),
+            format!("/etc/{name}").into(),
         ]);
     }
     if let Some(home) = &box_.home {
         b.extend([
-            "--bind".to_string(),
-            path_text(home),
-            HOME.to_string(),
+            "--bind".into(),
+            home.as_os_str().to_os_string(),
+            HOME.into(),
         ]);
     } else {
         b.extend([
-            "--size".to_string(),
-            tmp_size.to_string(),
-            "--tmpfs".to_string(),
-            HOME.to_string(),
+            "--size".into(),
+            tmp_size.to_string().into(),
+            "--tmpfs".into(),
+            HOME.into(),
         ]);
     }
     for (inside, outside) in box_.layers.iter() {
         b.extend([
-            "--overlay-src".to_string(),
-            path_text(outside),
-            "--tmp-overlay".to_string(),
-            inside.clone(),
+            "--overlay-src".into(),
+            outside.as_os_str().to_os_string(),
+            "--tmp-overlay".into(),
+            inside.as_str().into(),
         ]);
     }
     b.extend([
         if box_.writable {
-            "--bind".to_string()
+            "--bind".into()
         } else {
-            "--ro-bind".to_string()
+            "--ro-bind".into()
         },
-        path_text(&box_.workspace),
-        WORK.to_string(),
+        box_.workspace.as_os_str().to_os_string(),
+        WORK.into(),
     ]);
     let git = box_.workspace.join(".git");
     if git.exists() {
         b.extend([
-            "--ro-bind".to_string(),
-            path_text(&git),
-            format!("{WORK}/.git"),
+            "--ro-bind".into(),
+            git.as_os_str().to_os_string(),
+            format!("{WORK}/.git").into(),
         ]);
     }
     if let Some(git_dir) = &box_.git_dir {
         b.extend([
-            "--ro-bind".to_string(),
-            path_text(git_dir),
-            path_text(git_dir),
+            "--ro-bind".into(),
+            git_dir.as_os_str().to_os_string(),
+            git_dir.as_os_str().to_os_string(),
         ]);
     }
     for name in &box_.masked {
@@ -429,12 +435,12 @@ pub fn command_line(
             continue;
         }
         if path.is_dir() {
-            b.extend(["--tmpfs".to_string(), format!("{WORK}/{name}")]);
+            b.extend(["--tmpfs".into(), work_path(Path::new(name))]);
         } else {
             b.extend([
-                "--ro-bind".to_string(),
-                path_text(&FILES.join("empty")),
-                format!("{WORK}/{name}"),
+                "--ro-bind".into(),
+                FILES.join("empty").as_os_str().to_os_string(),
+                work_path(Path::new(name)),
             ]);
         }
     }
@@ -442,15 +448,11 @@ pub fn command_line(
         if is_symlink(&path) {
             continue;
         }
-        let relative = path
-            .strip_prefix(&box_.workspace)
-            .unwrap_or(&path)
-            .to_string_lossy()
-            .into_owned();
+        let relative = path.strip_prefix(&box_.workspace).unwrap_or(&path);
         b.extend([
-            "--ro-bind".to_string(),
-            path_text(&FILES.join("empty")),
-            format!("{WORK}/{relative}"),
+            "--ro-bind".into(),
+            FILES.join("empty").as_os_str().to_os_string(),
+            work_path(relative),
         ]);
     }
     let mut mounts: OrderedMap<PathBuf> = OrderedMap::new();
@@ -465,26 +467,26 @@ pub fn command_line(
     }
     for (inside, outside) in mounts.iter() {
         b.extend([
-            "--ro-bind".to_string(),
-            path_text(outside),
-            inside.clone(),
+            "--ro-bind".into(),
+            outside.as_os_str().to_os_string(),
+            inside.as_str().into(),
         ]);
     }
     if let Some(packages) = &box_.packages {
         b.extend([
-            "--ro-bind".to_string(),
-            path_text(packages),
-            PACKAGES.to_string(),
-            "--ro-bind".to_string(),
-            path_text(&FILES.join("maven.xml")),
-            "/opt/council/maven.xml".to_string(),
+            "--ro-bind".into(),
+            packages.as_os_str().to_os_string(),
+            PACKAGES.into(),
+            "--ro-bind".into(),
+            FILES.join("maven.xml").as_os_str().to_os_string(),
+            "/opt/council/maven.xml".into(),
         ]);
         for (path, name) in TRUSTED {
             if Path::new(path).exists() && packages.join(name).exists() {
                 b.extend([
-                    "--ro-bind".to_string(),
-                    path_text(&packages.join(name)),
-                    (*path).to_string(),
+                    "--ro-bind".into(),
+                    packages.join(name).as_os_str().to_os_string(),
+                    (*path).into(),
                 ]);
             }
         }
@@ -519,33 +521,38 @@ pub fn command_line(
         env.insert(key.clone(), value.clone());
     }
     for (key, value) in env.iter() {
-        b.extend(["--setenv".to_string(), key.clone(), value.clone()]);
-    }
-    b.extend([
-        "--chdir".to_string(),
-        WORK.to_string(),
-        "--".to_string(),
-        "python3".to_string(),
-        "-I".to_string(),
-        "/opt/council/entry.py".to_string(),
-    ]);
-    let package_proxy = box_.packages.as_ref().map(|_| {
-        (
-            PROXY,
-            format!("{PACKAGES}/{SOCKET}"),
-        )
-    });
-    for (port, path) in [box_.proxy.clone(), package_proxy].into_iter().flatten() {
         b.extend([
-            "--proxy".to_string(),
-            port.to_string(),
-            path,
+            "--setenv".into(),
+            key.as_str().into(),
+            value.as_str().into(),
         ]);
     }
-    let mut argv = scope(lim, unit, slice_, timeout);
+    b.extend([
+        "--chdir".into(),
+        WORK.into(),
+        "--".into(),
+        "python3".into(),
+        "-I".into(),
+        "/opt/council/entry.py".into(),
+    ]);
+    let package_proxy = box_
+        .packages
+        .as_ref()
+        .map(|_| (PROXY, format!("{PACKAGES}/{SOCKET}")));
+    for (port, path) in [box_.proxy.clone(), package_proxy].into_iter().flatten() {
+        b.extend([
+            "--proxy".into(),
+            port.to_string().into(),
+            path.into(),
+        ]);
+    }
+    let mut argv: Vec<OsString> = scope(lim, unit, slice_, timeout)
+        .into_iter()
+        .map(OsString::from)
+        .collect();
     argv.extend(b);
-    argv.push("--".to_string());
-    argv.extend(command.iter().cloned());
+    argv.push("--".into());
+    argv.extend(command.iter().map(|arg| OsString::from(arg.as_str())));
     argv
 }
 
@@ -557,6 +564,7 @@ pub async fn run(
     log: Option<&Path>,
     cancel: CancellationToken,
 ) -> Result<Completed, SandboxUnavailable> {
+    let started = Instant::now();
     let missing = missing_tools();
     if !missing.is_empty() {
         return Err(SandboxUnavailable::new(
@@ -564,16 +572,27 @@ pub async fn run(
             "",
         ));
     }
+    if cancel.is_cancelled() {
+        return Ok(cancelled_result(started));
+    }
     let unit = format!("{}.scope", new_id("aic"));
     let box_clone = box_.clone();
     let command_owned = command.to_vec();
     let unit_owned = unit.clone();
     let slice_owned = slice_.to_string();
-    let argv = tokio::task::spawn_blocking(move || {
+    let preparing = tokio::task::spawn_blocking(move || {
         command_line(&box_clone, &command_owned, &unit_owned, &slice_owned, timeout)
-    })
-    .await
-    .map_err(|error| SandboxUnavailable::new(error.to_string(), ""))?;
+    });
+    let argv = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return Ok(cancelled_result(started)),
+        result = preparing => {
+            result.map_err(|error| SandboxUnavailable::new(error.to_string(), ""))?
+        }
+    };
+    if cancel.is_cancelled() {
+        return Ok(cancelled_result(started));
+    }
     supervise(
         &argv,
         &unit,
@@ -586,8 +605,23 @@ pub async fn run(
     .await
 }
 
-pub async fn supervise(
-    argv: &[String],
+fn seconds_since(started: Instant) -> f64 {
+    compat::round_half_even(started.elapsed().as_secs_f64() * 100.0) as f64 / 100.0
+}
+
+fn cancelled_result(started: Instant) -> Completed {
+    Completed {
+        exit_code: -9,
+        output: String::new(),
+        seconds: seconds_since(started),
+        timed_out: false,
+        truncated: false,
+        unreachable: Vec::new(),
+    }
+}
+
+pub async fn supervise<S: AsRef<OsStr>>(
+    argv: &[S],
     unit: &str,
     timeout: f64,
     max_output: i64,
@@ -599,18 +633,32 @@ pub async fn supervise(
     if argv.is_empty() {
         return Err(SandboxUnavailable::new("no command", ""));
     }
-    let (read_fd, write_fd) = pipe2(OFlag::O_CLOEXEC)
-        .map_err(|error| SandboxUnavailable::new(io::Error::from_raw_os_error(error as i32).to_string(), ""))?;
+    if cancel.is_cancelled() {
+        return Ok(cancelled_result(started));
+    }
+    let (read_fd, write_fd) = pipe2(OFlag::O_CLOEXEC).map_err(|error| {
+        SandboxUnavailable::new(
+            io::Error::from_raw_os_error(error as i32).to_string(),
+            "",
+        )
+    })?;
     let child_out = write_fd
         .try_clone()
         .map_err(|error| SandboxUnavailable::new(error.to_string(), ""))?;
     let child_err = write_fd
         .try_clone()
         .map_err(|error| SandboxUnavailable::new(error.to_string(), ""))?;
-    fcntl(&read_fd, FcntlArg::F_SETFL(OFlag::O_NONBLOCK))
-        .map_err(|error| SandboxUnavailable::new(io::Error::from_raw_os_error(error as i32).to_string(), ""))?;
-    let mut command = tokio::process::Command::new(&argv[0]);
-    command.args(&argv[1..]);
+    fcntl(&read_fd, FcntlArg::F_SETFL(OFlag::O_NONBLOCK)).map_err(|error| {
+        SandboxUnavailable::new(
+            io::Error::from_raw_os_error(error as i32).to_string(),
+            "",
+        )
+    })?;
+    if cancel.is_cancelled() {
+        return Ok(cancelled_result(started));
+    }
+    let mut command = tokio::process::Command::new(argv[0].as_ref());
+    command.args(argv[1..].iter().map(|arg| arg.as_ref()));
     command.stdout(Stdio::from(fs::File::from(child_out)));
     command.stderr(Stdio::from(fs::File::from(child_err)));
     if stdin.is_empty() {
@@ -618,12 +666,18 @@ pub async fn supervise(
     } else {
         command.stdin(Stdio::piped());
     }
+    command.kill_on_drop(true);
     drop(write_fd);
     let spawned = command.spawn();
     drop(command);
     let mut process = match spawned {
         Ok(process) => process,
         Err(error) => return Err(SandboxUnavailable::new(error.to_string(), "")),
+    };
+    let mut guard = CleanupGuard {
+        unit: unit.to_string(),
+        pid: process.id(),
+        armed: true,
     };
     // SAFETY: the AsyncFd takes ownership of this valid pipe descriptor and never replaces it.
     let async_fd = unsafe { AsyncFd::register(read_fd) }
@@ -644,6 +698,7 @@ pub async fn supervise(
     let mut output: Vec<u8> = Vec::new();
     let mut truncated = false;
     let mut timed_out = false;
+    let mut cancelled = false;
     let mut eof = false;
     let mut read_error: Option<io::Error> = None;
     let mut status: Option<std::process::ExitStatus> = None;
@@ -651,6 +706,7 @@ pub async fn supervise(
         let ready = tokio::select! {
             biased;
             _ = cancel.cancelled() => {
+                cancelled = true;
                 break;
             }
             _ = tokio::time::sleep_until(deadline) => {
@@ -659,7 +715,7 @@ pub async fn supervise(
             }
             ready = async_fd.readable() => ready,
         };
-        let mut guard = match ready {
+        let mut guard_fd = match ready {
             Ok(guard) => guard,
             Err(error) => {
                 read_error = Some(error);
@@ -667,7 +723,7 @@ pub async fn supervise(
             }
         };
         let mut buffer = [0u8; 65536];
-        let result = guard.try_io(|inner| {
+        let result = guard_fd.try_io(|inner| {
             read(inner.get_ref(), &mut buffer)
                 .map_err(|error| io::Error::from_raw_os_error(error as i32))
         });
@@ -690,10 +746,13 @@ pub async fn supervise(
             Err(_) => continue,
         }
     }
-    if eof && !truncated && !timed_out && read_error.is_none() {
+    if eof && !truncated && !timed_out && !cancelled && read_error.is_none() {
         let waited = tokio::select! {
             biased;
-            _ = cancel.cancelled() => None,
+            _ = cancel.cancelled() => {
+                cancelled = true;
+                None
+            }
             _ = tokio::time::sleep_until(deadline) => {
                 timed_out = true;
                 None
@@ -711,12 +770,18 @@ pub async fn supervise(
         handle.abort();
         let _ = handle.await;
     }
-    stop(unit, &mut process).await;
+    let stopped = stop(unit, &mut process).await;
+    if stopped.is_ok() {
+        guard.disarm();
+    }
     if let Ok(Some(found)) = process.try_wait() {
         status = Some(found);
     }
     if let Some(error) = read_error {
         return Err(SandboxUnavailable::new(error.to_string(), ""));
+    }
+    if let Err(error) = stopped {
+        return Err(error);
     }
     if let Some(log) = log {
         tokio::fs::write(log, &output)
@@ -724,12 +789,16 @@ pub async fn supervise(
             .map_err(|error| SandboxUnavailable::new(error.to_string(), ""))?;
     }
     let text = String::from_utf8_lossy(&output).into_owned();
-    let return_code = status.map(exit_code_of).unwrap_or(0);
+    let return_code = if cancelled {
+        -9
+    } else {
+        status.map(exit_code_of).unwrap_or(0)
+    };
     if return_code != 0 && (text.starts_with("bwrap:") || text.starts_with("Failed to")) {
         let why: String = text.trim().chars().take(500).collect();
         return Err(SandboxUnavailable::new(why, text));
     }
-    let seconds = compat::round_half_even((started.elapsed().as_secs_f64()) * 100.0) as f64 / 100.0;
+    let seconds = seconds_since(started);
     Ok(Completed {
         exit_code: if timed_out || truncated { 124 } else { return_code },
         output: text,
@@ -751,33 +820,308 @@ fn exit_code_of(status: std::process::ExitStatus) -> i64 {
     }
 }
 
-pub async fn stop(unit: &str, process: &mut tokio::process::Child) {
-    let _ = systemctl(&["kill", "--signal=SIGKILL", unit]).await;
-    match tokio::time::timeout(Duration::from_secs(10), process.wait()).await {
-        Ok(_) => {}
-        Err(_) => {
-            let _ = process.kill().await;
-        }
-    }
-    let _ = systemctl(&["stop", unit]).await;
+struct CleanupGuard {
+    unit: String,
+    pid: Option<u32>,
+    armed: bool,
 }
 
-async fn systemctl(args: &[&str]) -> i64 {
+impl CleanupGuard {
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for CleanupGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        self.armed = false;
+        if let Some(pid) = self.pid {
+            let _ = kill_tree(pid);
+        }
+        let _ = systemctl_blocking(&["kill", "--signal=SIGKILL", &self.unit]);
+        let _ = systemctl_blocking(&["stop", &self.unit]);
+    }
+}
+
+async fn systemctl(args: &[&str]) -> Result<i64, SandboxUnavailable> {
     let status = tokio::process::Command::new("systemctl")
         .arg("--user")
         .args(args)
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
-        .await;
-    match status {
-        Ok(status) => status.code().map(i64::from).unwrap_or(-1),
-        Err(_) => -1,
+        .await
+        .map_err(|error| SandboxUnavailable::new(error.to_string(), ""))?;
+    Ok(status.code().map(i64::from).unwrap_or(-1))
+}
+
+async fn load_state(unit: &str) -> Result<String, SandboxUnavailable> {
+    let output = tokio::process::Command::new("systemctl")
+        .arg("--user")
+        .args(["show", "--property=LoadState", "--value", unit])
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .await
+        .map_err(|error| SandboxUnavailable::new(error.to_string(), ""))?;
+    if !output.status.success() {
+        let said = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let why = if said.is_empty() {
+            format!(
+                "systemctl --user show {unit} exited {}",
+                output.status.code().unwrap_or(-1)
+            )
+        } else {
+            said
+        };
+        return Err(SandboxUnavailable::new(why, ""));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+fn systemctl_blocking(args: &[&str]) -> i64 {
+    use std::process::{Command as StdCommand, Stdio as StdStdio};
+    let Ok(mut child) = StdCommand::new("systemctl")
+        .arg("--user")
+        .args(args)
+        .env("LC_ALL", "C")
+        .stdin(StdStdio::null())
+        .stdout(StdStdio::null())
+        .stderr(StdStdio::null())
+        .spawn()
+    else {
+        return -1;
+    };
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.code().map(i64::from).unwrap_or(-1),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return -1;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(_) => return -1,
+        }
+    }
+}
+
+fn descendants(root: u32) -> Vec<u32> {
+    let mut parents: Vec<(u32, u32)> = Vec::new();
+    if let Ok(entries) = fs::read_dir("/proc") {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            let Ok(pid) = name.parse::<u32>() else {
+                continue;
+            };
+            let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
+                continue;
+            };
+            let Some(end) = stat.rfind(')') else {
+                continue;
+            };
+            let mut fields = stat[end + 1..].split_whitespace();
+            let _state = fields.next();
+            let Some(ppid) = fields.next().and_then(|value| value.parse::<u32>().ok()) else {
+                continue;
+            };
+            parents.push((pid, ppid));
+        }
+    }
+    let mut found = Vec::new();
+    let mut stack = vec![root];
+    while let Some(parent) = stack.pop() {
+        for &(pid, ppid) in &parents {
+            if ppid == parent && pid != root && !found.contains(&pid) {
+                found.push(pid);
+                stack.push(pid);
+            }
+        }
+    }
+    found
+}
+
+fn send_sigkill(pid: u32) -> Result<(), SandboxUnavailable> {
+    match kill(Pid::from_raw(pid as i32), Signal::SIGKILL) {
+        Ok(()) | Err(Errno::ESRCH) => Ok(()),
+        Err(error) => Err(SandboxUnavailable::new(
+            format!("kill {pid}: {error}"),
+            "",
+        )),
+    }
+}
+
+fn kill_tree(root: u32) -> Result<(), SandboxUnavailable> {
+    let mut children = descendants(root);
+    children.reverse();
+    for child in children {
+        send_sigkill(child)?;
+    }
+    send_sigkill(root)
+}
+
+async fn kill_tree_async(
+    process: &mut tokio::process::Child,
+) -> Result<(), SandboxUnavailable> {
+    match process.id() {
+        Some(pid) => kill_tree(pid)?,
+        None => {
+            process
+                .start_kill()
+                .map_err(|error| SandboxUnavailable::new(error.to_string(), ""))?;
+        }
+    }
+    match tokio::time::timeout(Duration::from_secs(1), process.wait()).await {
+        Ok(Ok(_)) => Ok(()),
+        Ok(Err(error)) => Err(SandboxUnavailable::new(error.to_string(), "")),
+        Err(_) => {
+            process
+                .kill()
+                .await
+                .map_err(|error| SandboxUnavailable::new(error.to_string(), ""))?;
+            Ok(())
+        }
+    }
+}
+
+pub async fn stop(
+    unit: &str,
+    process: &mut tokio::process::Child,
+) -> Result<(), SandboxUnavailable> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let retry_end = Instant::now() + Duration::from_millis(500);
+    let mut scope_killed = false;
+    let mut manager_unreachable = false;
+    loop {
+        match systemctl(&["kill", "--signal=SIGKILL", unit]).await {
+            Ok(0) => {
+                scope_killed = true;
+                break;
+            }
+            Ok(_) => match load_state(unit).await {
+                Ok(state) if state == "not-found" => {}
+                Ok(_) => {}
+                Err(_) => {
+                    manager_unreachable = true;
+                    break;
+                }
+            },
+            Err(_) => {
+                manager_unreachable = true;
+                break;
+            }
+        }
+        if matches!(process.try_wait(), Ok(Some(_))) {
+            break;
+        }
+        if Instant::now() >= retry_end {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let mut exited = matches!(process.try_wait(), Ok(Some(_)));
+    let mut cleanup_error: Option<SandboxUnavailable> = None;
+    if !exited {
+        if scope_killed {
+            match tokio::time::timeout_at(
+                tokio::time::Instant::from_std(deadline),
+                process.wait(),
+            )
+            .await
+            {
+                Ok(Ok(_)) => exited = true,
+                Ok(Err(error)) => {
+                    cleanup_error = Some(SandboxUnavailable::new(error.to_string(), ""));
+                }
+                Err(_) => {
+                    if let Err(error) = kill_tree_async(process).await {
+                        cleanup_error = Some(error);
+                    } else {
+                        exited = true;
+                    }
+                }
+            }
+        } else if let Err(error) = kill_tree_async(process).await {
+            cleanup_error = Some(error);
+        } else {
+            exited = true;
+        }
+    }
+    if !manager_unreachable {
+        match systemctl(&["stop", unit]).await {
+            Ok(0) => {}
+            Ok(code) => match load_state(unit).await {
+                Ok(state) if state == "not-found" => {}
+                Ok(state) => {
+                    if cleanup_error.is_none() {
+                        cleanup_error = Some(SandboxUnavailable::new(
+                            format!(
+                                "systemctl --user stop {unit} exited {code} (unit {state})"
+                            ),
+                            "",
+                        ));
+                    }
+                }
+                Err(error) => {
+                    if !exited && cleanup_error.is_none() {
+                        cleanup_error = Some(error);
+                    }
+                }
+            },
+            Err(error) => {
+                if !exited && cleanup_error.is_none() {
+                    cleanup_error = Some(error);
+                }
+            }
+        }
+    }
+    match cleanup_error {
+        Some(error) => Err(error),
+        None => Ok(()),
     }
 }
 
 /// The hard part of the kill switch: end every sandbox of this installation.
-pub async fn kill_all(slice_: &str) {
-    let _ = systemctl(&["kill", "--signal=SIGKILL", slice_]).await;
-    let _ = systemctl(&["stop", slice_]).await;
+pub async fn kill_all(slice_: &str) -> Result<(), SandboxUnavailable> {
+    let mut errors: Vec<String> = Vec::new();
+    match systemctl(&["kill", "--signal=SIGKILL", slice_]).await {
+        Ok(0) => {}
+        Ok(code) => match load_state(slice_).await {
+            Ok(state) if state == "not-found" => {}
+            Ok(state) => errors.push(format!(
+                "systemctl --user kill {slice_} exited {code} (unit {state})"
+            )),
+            Err(error) => return Err(error),
+        },
+        Err(error) => return Err(error),
+    }
+    match systemctl(&["stop", slice_]).await {
+        Ok(0) => {}
+        Ok(code) => match load_state(slice_).await {
+            Ok(state) if state == "not-found" => {}
+            Ok(state) => errors.push(format!(
+                "systemctl --user stop {slice_} exited {code} (unit {state})"
+            )),
+            Err(error) => return Err(error),
+        },
+        Err(error) => return Err(error),
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(SandboxUnavailable::new(errors.join("; "), ""))
+    }
 }
