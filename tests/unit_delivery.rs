@@ -8,11 +8,12 @@ use std::sync::OnceLock;
 
 use ai_council::config::Settings;
 use ai_council::db::Database;
-use ai_council::models::{DataPolicy, Job, JobState, TaskState};
+use ai_council::models::{DataPolicy, Job, JobState, TaskState, now};
 use ai_council::orchestrator::delivery::{
     DeliveryError, NotPossible, agree, deliver, due, keep, outcome,
 };
 use ai_council::orchestrator::store::{TaskFields, TaskStore};
+use ai_council::orchestrator::tidy::tidy_up;
 use ai_council::workspace::Workspaces;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -241,6 +242,43 @@ async fn test_nothing_is_delivered_before_the_job_is_finished() {
             &["for-each-ref", "--format=%(refname:short)", "refs/heads/feat"],
         );
         assert_eq!(refs, "");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_undelivered_result_is_never_tidied() {
+    local(async {
+        let env = prepare();
+        completed_task(&env, "Add discount codes");
+        env.ws.create(&env.job.id, &env.source).await.unwrap();
+        let tree = env.ws.tree(&env.job.id, "integration");
+        fs::write(tree.join("codes.py"), "codes = {}\n").unwrap();
+        base::git(&tree, &["add", "-A"]);
+        base::git(&tree, &["commit", "-qm", "Add discount codes"]);
+        env.store
+            .set_job_state(&env.job.id, JobState::Finished)
+            .unwrap();
+        let old = now() - 10.0 * 86400.0;
+        env.db
+            .execute(
+                "UPDATE events SET at = ? WHERE job_id = ?",
+                &[&old, &env.job.id],
+            )
+            .unwrap();
+        let done = tidy_up(
+            &env.db,
+            &env.settings.worktrees(),
+            &env.settings.homes(),
+            now() - 5.0 * 86400.0,
+        )
+        .unwrap();
+        assert_eq!(done, Vec::<String>::new());
+        assert!(env.ws.repo(&env.job.id).exists());
+        assert_eq!(
+            env.ws.commits(&env.job.id, &env.base).await.unwrap(),
+            1
+        );
     })
     .await;
 }

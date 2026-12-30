@@ -6,22 +6,26 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 use serde_json::json;
 
 use crate::db::{Database, DbError, EventAt};
+use crate::workspace::Workspaces;
 
 /// Ended, quiet since then, and the result was delivered, merged, rejected or cancelled, or there is none.
 const OVER: &str = r#"
-SELECT j.id FROM jobs j
+SELECT j.id, j.state, j.base_commit,
+  EXISTS (SELECT 1 FROM events WHERE job_id = j.id AND kind = 'job.delivered') AS delivered,
+  EXISTS (SELECT 1 FROM events WHERE job_id = j.id AND kind = 'job.merged') AS merged,
+  EXISTS (SELECT 1 FROM pull_requests WHERE job_id = j.id AND state IN ('merged', 'closed')) AS pull_over,
+  EXISTS (
+    SELECT 1 FROM tasks t WHERE t.job_id = j.id AND t.state = 'COMPLETED'
+      AND json_extract(t.contract, '$.kind') IN ('implement', 'test', 'document')
+  ) AS work_done
+FROM jobs j
 WHERE j.state IN ('FINISHED', 'CANCELLED')
   AND (SELECT max(at) FROM events WHERE job_id = j.id) < ?
-  AND (
-    j.state = 'CANCELLED'
-    OR EXISTS (SELECT 1 FROM events WHERE job_id = j.id AND kind = 'job.delivered')
-    OR EXISTS (SELECT 1 FROM pull_requests WHERE job_id = j.id AND state IN ('merged', 'closed'))
-    OR NOT EXISTS (SELECT 1 FROM events WHERE job_id = j.id AND kind = 'job.merged')
-  )
 ORDER BY j.created_at
 "#;
 
@@ -43,6 +47,20 @@ pub fn tidy_up(
     let mut done = Vec::new();
     for row in db.all(OVER, &[&before])? {
         let job_id: String = row.get("id");
+        let state: String = row.get("state");
+        let delivered = row.get::<i64>("delivered") != 0;
+        let merged = row.get::<i64>("merged") != 0;
+        let pull_over = row.get::<i64>("pull_over") != 0;
+        if state != "CANCELLED" && !delivered && !pull_over {
+            let work_done = row.get::<i64>("work_done") != 0;
+            let base: String = row.get("base_commit");
+            let commits = integration_commits(worktrees, &job_id, &base)
+                .unwrap_or(if work_done { 1 } else { 0 });
+            if merged || commits > 0 {
+                // a result is there and nobody has taken it yet
+                continue;
+            }
+        }
         let tasks = db.all("SELECT id FROM tasks WHERE job_id = ?", &[&job_id])?;
         let mut folders: Vec<PathBuf> = vec![worktrees.join(&job_id)];
         for task in &tasks {
@@ -82,6 +100,51 @@ pub fn tidy_up(
         }
     }
     Ok(done)
+}
+
+/// Commits on the integration branch beyond `base`, if this is an office repository; None if it is not.
+fn integration_commits(worktrees: &Path, job_id: &str, base: &str) -> Option<i64> {
+    let repo = worktrees.join(job_id).join("repo.git");
+    if !repo.join("HEAD").exists() {
+        return None;
+    }
+    let branch = Workspaces::branch(job_id, None);
+    let range = if base.is_empty() {
+        format!("refs/heads/{branch}")
+    } else {
+        format!("{base}..refs/heads/{branch}")
+    };
+    let path = std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into());
+    let output = Command::new("git")
+        .arg(format!("--git-dir={}", repo.to_string_lossy()))
+        .args([
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "safe.bareRepository=explicit",
+            "rev-list",
+            "--count",
+            &range,
+        ])
+        .env_clear()
+        .env("PATH", path)
+        .env("HOME", "/nonexistent")
+        .env("LC_ALL", "C.UTF-8")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .stdin(Stdio::null())
+        .output();
+    let output = match output {
+        Ok(output) if output.status.success() => output,
+        // a real repository that cannot be read must not lose its result
+        _ => return Some(1),
+    };
+    String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .parse::<i64>()
+        .ok()
+        .or(Some(1))
 }
 
 fn office_folder(folder: &Path) -> bool {
