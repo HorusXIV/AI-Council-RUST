@@ -21,6 +21,7 @@ use crate::conventions;
 use crate::models::{
     Author, CommandResult, Job, Task, TaskKind, ValidationCommand, ValidationReport, Violation,
 };
+use crate::orchestrator::store::{StoreError, TaskStore};
 use crate::security::protected::redact;
 use crate::security::sandbox::{Completed, Limits, Sandbox};
 use crate::security::supplies::{Supplies, SuppliesError};
@@ -92,6 +93,8 @@ pub enum GateError {
     Regex(#[from] fancy_regex::Error),
     #[error(transparent)]
     Glob(#[from] glob::PatternError),
+    #[error(transparent)]
+    Store(#[from] StoreError),
 }
 
 pub struct Gate {
@@ -101,6 +104,8 @@ pub struct Gate {
     pub limits: Limits,
     pub supplies: Rc<dyn SupplyRunner>,
     pub sleep: Sleep,
+    /// When set, `judge` stores its report as the task's latest validation row, as `office._validate` does.
+    pub store: Option<Rc<TaskStore>>,
 }
 
 impl Gate {
@@ -126,7 +131,13 @@ impl Gate {
             limits,
             supplies,
             sleep,
+            store: None,
         }
+    }
+
+    pub fn with_store(mut self, store: Rc<TaskStore>) -> Self {
+        self.store = Some(store);
+        self
     }
 
     pub fn folder(&self, task: &Task, attempt_id: &str) -> PathBuf {
@@ -214,6 +225,9 @@ impl Gate {
         report.passed =
             report.violations.is_empty() && report.commands.iter().all(|result| result.passed);
         report.fingerprint = self.fingerprint(&job.id, &task.id, &report).await?;
+        if let Some(store) = &self.store {
+            store.record_validation(&task.id, attempt_id, &report)?;
+        }
         Ok(report)
     }
 
@@ -654,12 +668,33 @@ fn glob_component(part: &str) -> String {
     let chars: Vec<char> = part.chars().collect();
     let mut out = String::with_capacity(part.len());
     let mut i = 0;
+    let mut in_class = false;
+    let mut star = false;
     while i < chars.len() {
         let c = chars[i];
-        if c == '[' && !chars[i + 1..].contains(&']') {
-            out.push_str("[[]");
+        if in_class {
+            out.push(c);
+            if c == ']' {
+                in_class = false;
+            }
+            star = false;
+        } else if c == '[' {
+            if chars[i + 1..].contains(&']') {
+                in_class = true;
+                out.push(c);
+            } else {
+                out.push_str("[[]");
+            }
+            star = false;
+        } else if c == '*' {
+            // Python glob treats an embedded `**` like `*`; glob::Pattern rejects it.
+            if !star {
+                out.push('*');
+            }
+            star = true;
         } else {
             out.push(c);
+            star = false;
         }
         i += 1;
     }
@@ -682,21 +717,31 @@ fn any_glob(tree: &Path, pattern: &str) -> Result<bool, GateError> {
     if pattern.ends_with('/') {
         parts.push(GlobPart::Directory);
     }
-    Ok(glob_matches(tree, &parts))
+    let root = fs::canonicalize(tree).unwrap_or_else(|_| tree.to_path_buf());
+    Ok(glob_matches(&root, tree, &parts))
 }
 
-fn glob_matches(base: &Path, parts: &[GlobPart]) -> bool {
+fn inside(root: &Path, path: &Path) -> bool {
+    fs::canonicalize(path)
+        .map(|resolved| resolved.starts_with(root))
+        .unwrap_or(false)
+}
+
+fn glob_matches(root: &Path, base: &Path, parts: &[GlobPart]) -> bool {
     let options = glob::MatchOptions {
         case_sensitive: true,
         require_literal_separator: true,
         require_literal_leading_dot: false,
     };
     let Some((first, rest)) = parts.split_first() else {
-        return fs::symlink_metadata(base).is_ok();
+        return fs::symlink_metadata(base).is_ok() && inside(root, base);
     };
+    if !inside(root, base) {
+        return false;
+    }
     match first {
         GlobPart::Recursive => {
-            if glob_matches(base, rest) {
+            if glob_matches(root, base, rest) {
                 return true;
             }
             let Ok(entries) = fs::read_dir(base) else {
@@ -707,20 +752,14 @@ fn glob_matches(base: &Path, parts: &[GlobPart]) -> bool {
                     .file_type()
                     .map(|kind| kind.is_dir())
                     .unwrap_or(false)
-                    && glob_matches(&entry.path(), parts)
+                    && glob_matches(root, &entry.path(), parts)
                 {
                     return true;
                 }
             }
             false
         }
-        GlobPart::Parent => {
-            let parent = base.join("..");
-            if rest.is_empty() {
-                return fs::symlink_metadata(&parent).is_ok();
-            }
-            glob_matches(&parent, rest)
-        }
+        GlobPart::Parent => glob_matches(root, &base.join(".."), rest),
         GlobPart::Directory => {
             rest.is_empty()
                 && fs::metadata(base)
@@ -740,9 +779,9 @@ fn glob_matches(base: &Path, parts: &[GlobPart]) -> bool {
                     continue;
                 }
                 if rest.is_empty() {
-                    return true;
+                    return inside(root, &entry.path());
                 }
-                if entry.path().is_dir() && glob_matches(&entry.path(), rest) {
+                if entry.path().is_dir() && glob_matches(root, &entry.path(), rest) {
                     return true;
                 }
             }

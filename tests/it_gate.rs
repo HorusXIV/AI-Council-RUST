@@ -342,6 +342,99 @@ async fn test_a_tester_who_changes_nothing_is_still_checked() {
 }
 
 #[tokio::test]
+async fn test_judge_records_the_validation_row() {
+    local(async {
+        let _serial = serial().await;
+        ensure_person();
+        let tmp = tempfile::tempdir().expect("temporary folder");
+        let source = tmp.path().join("source");
+        base::init_repo(&source, &[("app.py", "x = 1\n")]);
+        let (_database_folder, db) = base::db();
+        let store = Rc::new(base::store(&db));
+        let job = store.create_job(job()).expect("create job");
+        let ids = base::add(
+            &store,
+            &job,
+            &[],
+            &[(
+                "t",
+                json!({"title": "Change app", "validation": [{"run": "true"}]}),
+            )],
+        )
+        .expect("add task");
+        let task = store.get(&ids["t"]).expect("task");
+        let spaces = Rc::new(Workspaces::new(tmp.path().join("trees")));
+        fs::create_dir_all(&spaces.root).expect("workspaces root");
+        spaces.create(&job.id, &source).await.expect("create workspace");
+        let tree = spaces.open(&job.id, &task.id).await.expect("open task worktree");
+        fs::write(tree.join("app.py"), "x = 2\n").expect("write app.py");
+        let calls = Rc::new(Cell::new(0));
+        let supply = Rc::new(ScriptedSupply {
+            responses: RefCell::new(vec![completed(0, "", &[]), completed(1, "", &[])]),
+            calls: Rc::clone(&calls),
+        });
+        let gate = Gate::new(
+            Rc::clone(&spaces),
+            tmp.path().join("artifacts"),
+            Rc::new(tokio::sync::Semaphore::new(1)),
+            Limits::default(),
+            supply,
+            None,
+        )
+        .with_store(Rc::clone(&store));
+        let report = gate
+            .judge(&job, &task, "a1", None, CancellationToken::new())
+            .await
+            .expect("judge");
+
+        assert!(report.passed, "{report:?}");
+        assert_eq!(store.last_validation(&task.id).expect("last"), Some(report.clone()));
+        let stored: (String, i64, String, String) = db
+            .one(
+                "SELECT attempt_id, passed, fingerprint, report FROM validations WHERE task_id = ?",
+                &[&task.id],
+            )
+            .expect("query validations")
+            .map(|row| {
+                (
+                    row.get("attempt_id"),
+                    row.get("passed"),
+                    row.get("fingerprint"),
+                    row.get("report"),
+                )
+            })
+            .expect("validation row");
+        assert_eq!(stored.0, "a1");
+        assert_eq!(stored.1, 1);
+        assert_eq!(stored.2, report.fingerprint);
+        assert_eq!(stored.3, serde_json::to_string(&report).expect("report json"));
+
+        // A failing attempt is also kept, with the same shape.
+        fs::write(tree.join("app.py"), "x = 3\n").expect("write app.py");
+        let mut failing = task.clone();
+        failing.contract.validation = parse(json!([{"run": "false"}])).expect("failing commands");
+        let failed = gate
+            .judge(&job, &failing, "a2", None, CancellationToken::new())
+            .await
+            .expect("judge");
+        assert!(!failed.passed, "{failed:?}");
+        assert_eq!(
+            store.last_validation(&task.id).expect("last"),
+            Some(failed)
+        );
+        let passed: i64 = db
+            .value(
+                "SELECT passed FROM validations WHERE task_id = ? AND attempt_id = 'a2'",
+                &[&task.id],
+            )
+            .expect("query validation")
+            .expect("row");
+        assert_eq!(passed, 0);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn test_missing_required_file_is_reported() {
     local(async {
         let _serial = serial().await;
@@ -754,10 +847,20 @@ async fn test_recursive_required_artifact_does_not_follow_directory_symlinks() {
         assert!(results.is_empty());
         assert_eq!(
             missing,
-            vec![Violation {
-                path: "docs/**/report.json".to_string(),
-                rule: "required file is missing".to_string(),
-            }]
+            vec![
+                Violation {
+                    path: "docs/**/report.json".to_string(),
+                    rule: "required file is missing".to_string(),
+                },
+                Violation {
+                    path: "docs/*/report.json".to_string(),
+                    rule: "required file is missing".to_string(),
+                },
+                Violation {
+                    path: "docs/link/report.json".to_string(),
+                    rule: "required file is missing".to_string(),
+                },
+            ]
         );
         assert!(!fixture.spaces.tree("j", "check-symlink").exists());
     })
@@ -884,22 +987,25 @@ async fn test_glob_evidence_matches_python() {
             tree,
         };
         let head = fixture.spaces.head("j", None).await.expect("head");
-        // Inputs and expected answers recorded from Python 3.14 Path.glob on this fixture.
-        let cases: [(&str, bool); 14] = [
+        // Inputs and expected answers recorded from Python 3.14 Path.glob on this fixture,
+        // except that links outside the checkout are refused as evidence.
+        let cases: [(&str, bool); 16] = [
             ("./a", true),
             ("a//b", true),
             ("**/x", true),
             ("docs/**", true),
+            ("docs/**.md", true),
             ("*.md", true),
             ("only/docs/**/report.json", false),
-            ("only/docs/*/report.json", true),
-            ("only/docs/link/report.json", true),
+            ("only/docs/*/report.json", false),
+            ("only/docs/link/report.json", false),
             ("inrepo/docs/**/report.json", true),
             ("inrepo/docs/*/report.json", true),
             ("inrepo/docs/current/report.json", true),
             ("[unclosed", true),
             ("a/", true),
             ("x/", false),
+            ("**/report.json", true),
         ];
         let required: Vec<&str> = cases.iter().map(|(pattern, _)| *pattern).collect();
         let task = task(json!({"required_artifacts": required}));
