@@ -1114,7 +1114,7 @@ impl Orchestrator {
                 Ok(reason) => reason,
                 Err(error) => {
                     log::error!("checking whether {provider} may run: {error}");
-                    None
+                    Some("it could not be checked whether the task may go on".to_string())
                 }
             }
         })

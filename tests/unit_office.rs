@@ -850,6 +850,9 @@ fn test_broker_gate_and_objection() {
     let gate = f.office.inference_gate("claude");
     assert_eq!(gate(&grant), None);
 
+    let missing = Grant::new("missing-task", "a2", 1.0, 1000.0, HashSet::new());
+    assert!(gate(&missing).is_some());
+
     f.db.set_flag(KILL, Some("1")).expect("set kill");
     assert_eq!(
         f.office.stopped("claude", &task.id).expect("stopped"),
