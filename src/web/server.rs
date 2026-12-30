@@ -370,6 +370,7 @@ struct TimedIo {
     chunked: bool,
     pending: Vec<u8>,
     pending_offset: usize,
+    body_buffered: usize,
     request_stop: bool,
     in_flight: bool,
     backlog: Vec<u8>,
@@ -403,6 +404,7 @@ impl TimedIo {
             chunked: false,
             pending: Vec::new(),
             pending_offset: 0,
+            body_buffered: 0,
             request_stop: false,
             in_flight: false,
             backlog: Vec::new(),
@@ -425,6 +427,7 @@ impl TimedIo {
         self.content_length = 0;
         self.has_transfer_encoding = false;
         self.chunked = false;
+        self.body_buffered = 0;
     }
 
     fn reject(&mut self, response: Vec<u8>) {
@@ -484,19 +487,20 @@ impl TimedIo {
     }
 
     fn finish_headers(&mut self, blank_line: Vec<u8>) {
-        let strip_invalid_length = self.is_post
-            && self.content_length_count > 0
-            && (self.content_length_invalid || self.content_length_mismatch)
-            && !self.has_transfer_encoding;
+        let strip_length_headers = self.is_post
+            && (self.has_transfer_encoding
+                || (self.content_length_count > 0
+                    && (self.content_length_invalid || self.content_length_mismatch)));
         let has_transfer_encoding = self.has_transfer_encoding;
         let chunked = self.chunked;
         let length_count = self.content_length_count;
         let length_invalid = self.content_length_invalid;
         let length_mismatch = self.content_length_mismatch;
         let length = self.content_length;
+        let is_post = self.is_post;
         let mut block = std::mem::take(&mut self.request_line);
         for (line, is_length) in std::mem::take(&mut self.header_lines) {
-            if strip_invalid_length && is_length {
+            if strip_length_headers && is_length {
                 continue;
             }
             block.extend_from_slice(&line);
@@ -506,8 +510,9 @@ impl TimedIo {
         self.pending.extend_from_slice(&block);
         self.line_len = 0;
         self.line_buf.clear();
-        if strip_invalid_length {
+        if strip_length_headers {
             self.state = ScanState::Discard;
+            self.request_stop = true;
         } else if has_transfer_encoding {
             if chunked {
                 self.state = ScanState::Chunked(ChunkState::Size);
@@ -520,6 +525,9 @@ impl TimedIo {
         } else if !length_invalid && !length_mismatch {
             if length == 0 {
                 self.state = ScanState::RequestLine;
+                self.request_stop = true;
+            } else if is_post && length > MAX_BODY as u64 {
+                self.state = ScanState::Discard;
                 self.request_stop = true;
             } else {
                 self.state = ScanState::Body(length);
@@ -571,6 +579,12 @@ impl TimedIo {
                 }
             }
             ScanState::Body(remaining) => {
+                if self.body_buffered >= MAX_BODY {
+                    self.state = ScanState::Discard;
+                    self.request_stop = true;
+                    return;
+                }
+                self.body_buffered += 1;
                 self.pending.push(byte);
                 if remaining <= 1 {
                     self.state = ScanState::RequestLine;
@@ -580,68 +594,84 @@ impl TimedIo {
                     self.state = ScanState::Body(remaining - 1);
                 }
             }
-            ScanState::Chunked(chunk) => match chunk {
-                ChunkState::Size => {
-                    self.pending.push(byte);
-                    self.line_len += 1;
-                    self.line_buf.push(byte);
-                    if byte == b'\n' {
-                        let line = std::mem::take(&mut self.line_buf);
-                        let mut body = &line[..];
-                        if body.ends_with(b"\n") {
-                            body = &body[..body.len() - 1];
-                        }
-                        if body.ends_with(b"\r") {
-                            body = &body[..body.len() - 1];
-                        }
-                        let size_text = trim_ascii(body)
-                            .split(|byte| *byte == b';')
-                            .next()
-                            .unwrap_or(&[]);
-                        let size = std::str::from_utf8(size_text)
-                            .ok()
-                            .and_then(|text| u64::from_str_radix(text, 16).ok());
-                        self.line_len = 0;
-                        self.state = match size {
-                            Some(0) => ScanState::Chunked(ChunkState::Trailers),
-                            Some(size) => ScanState::Chunked(ChunkState::Data(size)),
-                            None => ScanState::Opaque,
-                        };
-                    }
+            ScanState::Chunked(chunk) => {
+                if self.body_buffered >= MAX_BODY {
+                    self.state = ScanState::Discard;
+                    self.request_stop = true;
+                    return;
                 }
-                ChunkState::Data(remaining) => {
-                    self.pending.push(byte);
-                    if remaining <= 1 {
-                        self.state = ScanState::Chunked(ChunkState::DataCrlf(false));
-                    } else {
-                        self.state = ScanState::Chunked(ChunkState::Data(remaining - 1));
-                    }
-                }
-                ChunkState::DataCrlf(seen_cr) => {
-                    self.pending.push(byte);
-                    if byte == b'\n' {
-                        self.state = ScanState::Chunked(ChunkState::Size);
-                        self.line_len = 0;
-                    } else if !seen_cr && byte == b'\r' {
-                        self.state = ScanState::Chunked(ChunkState::DataCrlf(true));
-                    } else {
-                        self.state = ScanState::Chunked(ChunkState::DataCrlf(false));
-                    }
-                }
-                ChunkState::Trailers => {
-                    self.pending.push(byte);
-                    self.line_buf.push(byte);
-                    if byte == b'\n' {
-                        let line = std::mem::take(&mut self.line_buf);
-                        if line == b"\n" || line == b"\r\n" {
-                            self.state = ScanState::RequestLine;
+                self.body_buffered += 1;
+                match chunk {
+                    ChunkState::Size => {
+                        self.pending.push(byte);
+                        self.line_len += 1;
+                        self.line_buf.push(byte);
+                        if byte == b'\n' {
+                            let line = std::mem::take(&mut self.line_buf);
+                            let mut body = &line[..];
+                            if body.ends_with(b"\n") {
+                                body = &body[..body.len() - 1];
+                            }
+                            if body.ends_with(b"\r") {
+                                body = &body[..body.len() - 1];
+                            }
+                            let size_text = trim_ascii(body)
+                                .split(|byte| *byte == b';')
+                                .next()
+                                .unwrap_or(&[]);
+                            let size = std::str::from_utf8(size_text)
+                                .ok()
+                                .and_then(|text| u64::from_str_radix(text, 16).ok());
                             self.line_len = 0;
-                            self.request_stop = true;
+                            self.state = match size {
+                                Some(0) => ScanState::Chunked(ChunkState::Trailers),
+                                Some(size) => ScanState::Chunked(ChunkState::Data(size)),
+                                None => ScanState::Opaque,
+                            };
+                        }
+                    }
+                    ChunkState::Data(remaining) => {
+                        self.pending.push(byte);
+                        if remaining <= 1 {
+                            self.state = ScanState::Chunked(ChunkState::DataCrlf(false));
+                        } else {
+                            self.state = ScanState::Chunked(ChunkState::Data(remaining - 1));
+                        }
+                    }
+                    ChunkState::DataCrlf(seen_cr) => {
+                        self.pending.push(byte);
+                        if byte == b'\n' {
+                            self.state = ScanState::Chunked(ChunkState::Size);
+                            self.line_len = 0;
+                        } else if !seen_cr && byte == b'\r' {
+                            self.state = ScanState::Chunked(ChunkState::DataCrlf(true));
+                        } else {
+                            self.state = ScanState::Chunked(ChunkState::DataCrlf(false));
+                        }
+                    }
+                    ChunkState::Trailers => {
+                        self.pending.push(byte);
+                        self.line_buf.push(byte);
+                        if byte == b'\n' {
+                            let line = std::mem::take(&mut self.line_buf);
+                            if line == b"\n" || line == b"\r\n" {
+                                self.state = ScanState::RequestLine;
+                                self.line_len = 0;
+                                self.request_stop = true;
+                            }
                         }
                     }
                 }
-            },
-            ScanState::Opaque => self.pending.push(byte),
+            }
+            ScanState::Opaque => {
+                if self.body_buffered >= MAX_BODY {
+                    self.state = ScanState::Discard;
+                    self.request_stop = true;
+                    return;
+                }
+                self.body_buffered += 1;
+                self.pending.push(byte);
+            }
             ScanState::Discard => {}
         }
     }

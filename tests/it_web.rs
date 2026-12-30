@@ -1020,3 +1020,71 @@ async fn test_utf16_json_with_bom_is_accepted() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn test_an_oversized_post_body_is_refused_before_it_is_read() {
+    local(async {
+        let fixture = page_fixture();
+        let page = &fixture.page;
+        let port = page.port;
+        let request = format!(
+            "POST /api/action HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Council-Key: {}\r\n\
+             Origin: http://127.0.0.1:{port}\r\nContent-Type: application/json\r\n\
+             Content-Length: 100000000\r\n\r\n",
+            page.key
+        );
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port as u16))
+            .await
+            .expect("connect");
+        stream
+            .write_all(request.as_bytes())
+            .await
+            .expect("write headers");
+        let mut response = Vec::new();
+        tokio::time::timeout(Duration::from_secs(2), stream.read_to_end(&mut response))
+            .await
+            .expect("refused before the body arrives")
+            .expect("read response");
+        let text = String::from_utf8_lossy(&response);
+        assert!(text.starts_with("HTTP/1.1 400"), "{text:?}");
+        let lowered = text.to_ascii_lowercase();
+        assert!(lowered.contains("content-security-policy:"), "{text:?}");
+        assert!(text.contains("a small JSON object is needed"), "{text:?}");
+        page.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_a_chunked_post_is_refused_before_it_is_read() {
+    local(async {
+        let fixture = page_fixture();
+        let page = &fixture.page;
+        let port = page.port;
+        let request = format!(
+            "POST /api/action HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Council-Key: {}\r\n\
+             Origin: http://127.0.0.1:{port}\r\nContent-Type: application/json\r\n\
+             Transfer-Encoding: chunked\r\n\r\n",
+            page.key
+        );
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port as u16))
+            .await
+            .expect("connect");
+        stream
+            .write_all(request.as_bytes())
+            .await
+            .expect("write headers");
+        let mut response = Vec::new();
+        tokio::time::timeout(Duration::from_secs(2), stream.read_to_end(&mut response))
+            .await
+            .expect("refused before the chunked body arrives")
+            .expect("read response");
+        let text = String::from_utf8_lossy(&response);
+        assert!(text.starts_with("HTTP/1.1 400"), "{text:?}");
+        let lowered = text.to_ascii_lowercase();
+        assert!(lowered.contains("content-security-policy:"), "{text:?}");
+        assert!(text.contains("a small JSON object is needed"), "{text:?}");
+        page.shutdown().await;
+    })
+    .await;
+}
