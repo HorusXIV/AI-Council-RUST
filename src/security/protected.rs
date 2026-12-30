@@ -632,10 +632,10 @@ fn translate_fnmatch(part: &str, out: &mut String) {
                         push_class_literal(*ch, &mut rendered);
                     }
                 }
-                if stuff.is_empty() || rendered.is_empty() {
+                if rendered.is_empty() {
                     // Empty range: never match.
                     out.push_str("[^\\s\\S]");
-                } else if stuff == ['!'] {
+                } else if rendered == "!" {
                     // Negated empty range: match any character.
                     out.push('.');
                 } else {
@@ -901,6 +901,30 @@ impl KeyPattern {
             right_boundary,
         }
     }
+
+    fn find_valid(&self, text: &str, from: usize) -> Option<(usize, usize)> {
+        let mut search = from;
+        loop {
+            let found = self.regex.find(&text[search..])?;
+            let start = search + found.start();
+            let end = search + found.end();
+            let left_ok = !self.left_boundary
+                || match text[..start].chars().next_back() {
+                    Some(ch) => !python_is_word(ch),
+                    None => true,
+                };
+            let right_ok = !self.right_boundary
+                || match text[end..].chars().next() {
+                    Some(ch) => !python_is_word(ch),
+                    None => true,
+                };
+            if left_ok && right_ok {
+                return Some((start, end));
+            }
+            let ch = text[start..].chars().next().expect("nonempty match");
+            search = start + ch.len_utf8();
+        }
+    }
 }
 
 static KEY_PATTERNS: LazyLock<[KeyPattern; 8]> = LazyLock::new(|| {
@@ -916,69 +940,62 @@ static KEY_PATTERNS: LazyLock<[KeyPattern; 8]> = LazyLock::new(|| {
     ]
 });
 
-fn next_key_match(text: &str, from: usize) -> Option<(usize, usize)> {
-    let mut search = from;
-    while search <= text.len() {
-        let mut candidates: Vec<Option<(usize, usize)>> = Vec::with_capacity(KEY_PATTERNS.len());
-        let mut earliest: Option<usize> = None;
-        for pattern in KEY_PATTERNS.iter() {
-            let candidate = pattern
-                .regex
-                .find(&text[search..])
-                .map(|found| (search + found.start(), search + found.end()));
-            if let Some((start, _)) = candidate {
-                earliest = Some(earliest.map_or(start, |current| current.min(start)));
-            }
-            candidates.push(candidate);
-        }
-        let Some(start) = earliest else {
-            return None;
-        };
-        for (pattern, candidate) in KEY_PATTERNS.iter().zip(candidates.into_iter()) {
-            let Some((candidate_start, candidate_end)) = candidate else {
+struct KeyMatches<'a> {
+    text: &'a str,
+    candidates: Vec<Option<(usize, usize)>>,
+}
+
+impl<'a> KeyMatches<'a> {
+    fn new(text: &'a str) -> Self {
+        let candidates = KEY_PATTERNS
+            .iter()
+            .map(|pattern| pattern.find_valid(text, 0))
+            .collect();
+        Self { text, candidates }
+    }
+
+    fn next(&mut self) -> Option<(usize, usize)> {
+        let mut best: Option<(usize, usize, usize)> = None;
+        for (index, candidate) in self.candidates.iter().enumerate() {
+            let Some((start, end)) = *candidate else {
                 continue;
             };
-            if candidate_start != start {
-                continue;
-            }
-            let left_ok = !pattern.left_boundary
-                || match text[..candidate_start].chars().next_back() {
-                    Some(ch) => !python_is_word(ch),
-                    None => true,
-                };
-            let right_ok = !pattern.right_boundary
-                || match text[candidate_end..].chars().next() {
-                    Some(ch) => !python_is_word(ch),
-                    None => true,
-                };
-            if left_ok && right_ok {
-                return Some((candidate_start, candidate_end));
+            if best
+                .map(|(best_start, best_index, _)| (start, index) < (best_start, best_index))
+                .unwrap_or(true)
+            {
+                best = Some((start, index, end));
             }
         }
-        let ch = text[start..].chars().next().expect("nonempty match");
-        search = start + ch.len_utf8();
+        let (start, _, end) = best?;
+        for (i, candidate) in self.candidates.iter_mut().enumerate() {
+            if let Some((candidate_start, _)) = *candidate {
+                if candidate_start < end {
+                    *candidate = KEY_PATTERNS[i].find_valid(self.text, end);
+                }
+            }
+        }
+        Some((start, end))
     }
-    None
 }
 
 fn keys_contains(text: &str) -> bool {
-    next_key_match(text, 0).is_some()
+    KeyMatches::new(text).next().is_some()
 }
 
 fn keys_replace(text: &str) -> String {
-    let Some((first_start, first_end)) = next_key_match(text, 0) else {
+    let mut matches = KeyMatches::new(text);
+    let Some((first_start, first_end)) = matches.next() else {
         return text.to_string();
     };
     let mut out = String::with_capacity(text.len());
     out.push_str(&text[..first_start]);
     out.push_str(REMOVED);
     let mut cursor = first_end;
-    let mut search = first_end;
-    while let Some((start, end)) = next_key_match(text, search) {
+    while let Some((start, end)) = matches.next() {
         out.push_str(&text[cursor..start]);
         out.push_str(REMOVED);
         cursor = end;
-        search = end;
     }
     out.push_str(&text[cursor..]);
     out
@@ -1248,9 +1265,9 @@ fn relative_posix(folder: &Path, root: &Path) -> String {
     }
 }
 
-fn read_folder(folder: &Path) -> (Vec<(String, PathBuf, bool)>, Vec<String>) {
+fn read_folder(folder: &Path) -> (Vec<(String, PathBuf, bool)>, Vec<(String, PathBuf)>) {
     let mut dirs: Vec<(String, PathBuf, bool)> = Vec::new();
-    let mut files: Vec<String> = Vec::new();
+    let mut files: Vec<(String, PathBuf)> = Vec::new();
     let Ok(entries) = fs::read_dir(folder) else {
         return (dirs, files);
     };
@@ -1266,7 +1283,7 @@ fn read_folder(folder: &Path) -> (Vec<(String, PathBuf, bool)>, Vec<String>) {
         if is_dir {
             dirs.push((name, path, is_symlink));
         } else {
-            files.push(name);
+            files.push((name, path));
         }
     }
     (dirs, files)
@@ -1295,7 +1312,7 @@ pub fn scan_worktree(root: &Path, git_file: &str) -> Vec<Violation> {
         let names: HashSet<String> = dirs
             .iter()
             .map(|(name, _, _)| casefold(name))
-            .chain(files.iter().map(|name| casefold(name)))
+            .chain(files.iter().map(|(name, _)| casefold(name)))
             .collect();
         if where_ != "." && names.contains(".git") {
             found.push(Violation {
@@ -1328,16 +1345,16 @@ pub fn secret_files(root: &Path) -> Vec<PathBuf> {
     fn visit(root: &Path, folder: &Path, found: &mut Vec<PathBuf>) {
         let (mut dirs, files) = read_folder(folder);
         dirs.retain(|(name, _, _)| name != ".git");
-        for name in files {
+        for (name, path) in files {
             if name.ends_with(".example")
                 || name.ends_with(".sample")
                 || name.ends_with(".template")
             {
                 continue;
             }
-            let relative = relative_posix(&folder.join(&name), root);
+            let relative = relative_posix(&path, root);
             if matches(&relative, SECRET_FILES.iter().copied()).is_some() {
-                found.push(folder.join(&name));
+                found.push(path);
             }
         }
         for (_, path, is_symlink) in dirs {

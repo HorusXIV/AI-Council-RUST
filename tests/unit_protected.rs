@@ -496,6 +496,29 @@ fn character_ranges_match_as_in_python() {
     assert_eq!(matches("5", ["[0-9]"]), Some("[0-9]".to_string()));
     assert_eq!(matches("a", ["[!a-z]"]), None);
     assert_eq!(matches("5", ["[!a-z]"]), Some("[!a-z]".to_string()));
+    assert_eq!(matches("x", ["[b-a!]"]), Some("[b-a!]".to_string()));
+    assert_eq!(matches("x", ["[!b-a]"]), Some("[!b-a]".to_string()));
+}
+
+#[test]
+fn secret_files_keeps_non_utf8_names() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let pem = root.join(OsString::from_vec(b"x\xff.pem".to_vec()));
+    let env = root.join(OsString::from_vec(b".env.\xff".to_vec()));
+    fs::write(&pem, "").unwrap();
+    fs::write(&env, "").unwrap();
+    let found: HashSet<_> = secret_files(root).into_iter().collect();
+    assert_eq!(found, HashSet::from([pem, env]));
+}
+
+#[test]
+fn many_unusable_keys_take_no_time() {
+    let hostile = format!("xghp_{} ", "a".repeat(36)).repeat(3000);
+    assert!(!has_key(&hostile));
+    assert_eq!(redact(&hostile), hostile);
 }
 
 #[test]
