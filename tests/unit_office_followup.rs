@@ -14,7 +14,7 @@ use ai_council::models::{
     parse, DataPolicy, Gauge, Job, Level, Mode, Role, Task, TaskContract, TaskKind, TaskState as S,
     TurnResult, ValidationReport,
 };
-use ai_council::orchestrator::office::{AdapterMap, Orchestrator};
+use ai_council::orchestrator::office::{AdapterMap, OfficeError, Orchestrator};
 use ai_council::orchestrator::store::{job_from, TaskFields, TaskStore};
 use ai_council::security::sandbox::{Completed, Sandbox};
 use ai_council::security::supplies::SuppliesError;
@@ -1038,6 +1038,46 @@ async fn test_a_stuck_task_without_advisers_restarts_only_in_automatic() {
                 assert!(events.is_empty(), "mode {mode}");
             }
         }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_guard_stops_following_a_task_when_aborted() {
+    local(async {
+        let _serial = serial().await;
+        let f = fixture();
+        let task_id = "t-aborted".to_string();
+        let placeholder = tokio::task::spawn_local(async {});
+        f.office
+            .following
+            .borrow_mut()
+            .insert(task_id.clone(), placeholder);
+
+        let started = Rc::new(Cell::new(false));
+        let step_started = Rc::clone(&started);
+        let office = Rc::clone(&f.office);
+        let followed = task_id.clone();
+        let handle = tokio::task::spawn_local(async move {
+            office
+                .guard(
+                    &followed,
+                    async move {
+                        step_started.set(true);
+                        std::future::pending::<Result<(), OfficeError>>().await
+                    },
+                )
+                .await
+        });
+        while !started.get() {
+            tokio::task::yield_now().await;
+        }
+        assert!(f.office.following.borrow().contains_key(&task_id));
+
+        handle.abort();
+        let cancelled = handle.await.expect_err("guard task was aborted");
+        assert!(cancelled.is_cancelled());
+        assert!(!f.office.following.borrow().contains_key(&task_id));
     })
     .await;
 }

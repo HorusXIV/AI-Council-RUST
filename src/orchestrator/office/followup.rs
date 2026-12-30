@@ -1050,16 +1050,27 @@ impl Orchestrator {
     where
         F: Future<Output = Result<(), OfficeError>>,
     {
-        let outcome = match step.await {
+        struct Cleanup<'a> {
+            office: &'a Orchestrator,
+            task_id: &'a str,
+        }
+        impl<'a> Drop for Cleanup<'a> {
+            fn drop(&mut self) {
+                self.office.following.borrow_mut().remove(self.task_id);
+                self.office.wake();
+            }
+        }
+        let _cleanup = Cleanup {
+            office: self,
+            task_id,
+        };
+        match step.await {
             Ok(()) => Ok(()),
             Err(error) => {
                 log::error!("following up on {task_id}: {error}");
                 self.give_up(task_id, &format!("{MISTAKE}{error}"))
             }
-        };
-        self.following.borrow_mut().remove(task_id);
-        self.wake();
-        outcome
+        }
     }
 }
 
