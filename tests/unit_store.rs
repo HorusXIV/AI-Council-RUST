@@ -773,6 +773,55 @@ fn test_only_consecutive_key_like_lines_are_redacted() {
     assert_eq!(data["reason"], "[key removed]");
 }
 
+#[test]
+fn test_cancel_job_requires_an_existing_job() {
+    let (_folder, db) = base::db();
+    let store = base::store(&db);
+    let first = base::job(&store);
+    let second = base::job(&store);
+    let first_ids = base::add(&store, &first, &["a"], &[]).unwrap();
+    let second_ids = base::add(&store, &second, &["b"], &[]).unwrap();
+    let error = store.cancel_job("", "stop").unwrap_err();
+    assert!(matches!(error, StoreError::NotFound(_)));
+    assert_eq!(store.get(&first_ids["a"]).unwrap().state, S::Ready);
+    assert_eq!(store.get(&second_ids["b"]).unwrap().state, S::Ready);
+    assert_eq!(store.job(&first.id).unwrap().state, ai_council::models::JobState::Active);
+    assert_eq!(store.job(&second.id).unwrap().state, ai_council::models::JobState::Active);
+}
+
+#[test]
+fn test_directly_submitted_graph_has_size_limits() {
+    let (_folder, db) = base::db();
+    let store = base::store(&db);
+    let job = base::job(&store);
+    let empty = TaskGraph { tasks: Vec::new() };
+    let error = store.submit(&job.id, &empty).unwrap_err();
+    assert!(
+        matches!(&error, StoreError::Invalid(message) if message.contains("at least 1 item")),
+        "{error:?}"
+    );
+    let graph = TaskGraph {
+        tasks: (0..201)
+            .map(|index| TaskSpec {
+                key: format!("t{index}"),
+                depends_on: Vec::new(),
+                priority: 0,
+                contract: child_plain(),
+            })
+            .collect(),
+    };
+    let error = store.submit(&job.id, &graph).unwrap_err();
+    assert!(
+        matches!(&error, StoreError::Invalid(message) if message.contains("at most 200 items")),
+        "{error:?}"
+    );
+    assert_eq!(
+        db.value::<i64>("SELECT count(*) FROM tasks", &[])
+            .unwrap(),
+        Some(0)
+    );
+}
+
 #[derive(Debug, thiserror::Error)]
 enum TestError {
     #[error(transparent)]

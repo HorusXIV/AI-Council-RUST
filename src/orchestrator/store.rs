@@ -276,6 +276,7 @@ impl TaskStore {
 
     pub fn cancel_job(&self, job_id: &str, reason: &str) -> Result<(), StoreError> {
         self.db.tx(|| -> Result<(), StoreError> {
+            self.job(job_id)?;
             for task in self.tasks(Some(job_id), &[])? {
                 if !states::TERMINAL.contains(&task.state) {
                     self.transition(&task.id, TaskState::Cancelled, reason, TaskFields::default())?;
@@ -608,10 +609,8 @@ impl TaskStore {
         let mut where_clauses = vec!["1".to_string()];
         let mut job_value: Option<String> = None;
         if let Some(job_id) = job_id {
-            if !job_id.is_empty() {
-                where_clauses.push("job_id = ?".to_string());
-                job_value = Some(job_id.to_string());
-            }
+            where_clauses.push("job_id = ?".to_string());
+            job_value = Some(job_id.to_string());
         }
         if !in_states.is_empty() {
             let marks = vec!["?"; in_states.len()].join(", ");
@@ -1294,6 +1293,17 @@ fn python_str_list<'a>(items: impl IntoIterator<Item = &'a str>) -> String {
 }
 
 fn validate_graph(graph: &TaskGraph) -> Result<(), StoreError> {
+    let count = graph.tasks.len();
+    if count < 1 {
+        return Err(StoreError::Invalid(format!(
+            "List should have at least 1 item after validation, not {count}"
+        )));
+    }
+    if count > 200 {
+        return Err(StoreError::Invalid(format!(
+            "List should have at most 200 items after validation, not {count}"
+        )));
+    }
     let mut deps: BTreeMap<&str, &[String]> = BTreeMap::new();
     for task in &graph.tasks {
         deps.insert(&task.key, &task.depends_on);
