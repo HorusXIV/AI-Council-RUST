@@ -641,7 +641,12 @@ pub async fn supervise<S: AsRef<OsStr>>(
         _ = cancel.cancelled() => return Ok(cancelled_result(started)),
         free = unit_is_free(unit) => free,
     };
-    let manage_unit = free;
+    if !free {
+        return Err(SandboxUnavailable::new(
+            format!("unit {unit} already exists"),
+            "",
+        ));
+    }
     let (read_fd, write_fd) = pipe2(OFlag::O_CLOEXEC).map_err(|error| {
         SandboxUnavailable::new(
             io::Error::from_raw_os_error(error as i32).to_string(),
@@ -683,7 +688,6 @@ pub async fn supervise<S: AsRef<OsStr>>(
     let mut guard = CleanupGuard {
         unit: unit.to_string(),
         pid: process.id(),
-        manage_scope: manage_unit,
         armed: true,
     };
     // SAFETY: the AsyncFd takes ownership of this valid pipe descriptor and never replaces it.
@@ -777,35 +781,37 @@ pub async fn supervise<S: AsRef<OsStr>>(
         handle.abort();
         let _ = handle.await;
     }
-    let exited_before_stop = matches!(process.try_wait(), Ok(Some(_)));
-    let partial = String::from_utf8_lossy(&output);
-    let failed_to_start = exited_before_stop
-        && (partial.starts_with("bwrap:") || partial.starts_with("Failed to"));
-    let stopped = stop_with(unit, &mut process, manage_unit && !failed_to_start).await;
+    let stopped = stop(unit, &mut process).await;
     if stopped.is_ok() {
         guard.disarm();
     }
     if let Ok(Some(found)) = process.try_wait() {
         status = Some(found);
     }
+    let text = String::from_utf8_lossy(&output).into_owned();
     if let Some(error) = read_error {
-        return Err(SandboxUnavailable::new(error.to_string(), ""));
+        return Err(SandboxUnavailable::new(error.to_string(), text));
     }
-    if let Err(error) = stopped {
+    if let Err(mut error) = stopped {
+        if error.output.is_empty() {
+            error.output = text;
+        }
         return Err(error);
     }
     if let Some(log) = log {
         tokio::fs::write(log, &output)
             .await
-            .map_err(|error| SandboxUnavailable::new(error.to_string(), ""))?;
+            .map_err(|error| SandboxUnavailable::new(error.to_string(), text.clone()))?;
     }
-    let text = String::from_utf8_lossy(&output).into_owned();
     let return_code = if cancelled {
         -9
     } else {
         status.map(exit_code_of).unwrap_or(0)
     };
-    if return_code != 0 && (text.starts_with("bwrap:") || text.starts_with("Failed to")) {
+    if !cancelled
+        && return_code != 0
+        && (text.starts_with("bwrap:") || text.starts_with("Failed to"))
+    {
         let why: String = text.trim().chars().take(500).collect();
         return Err(SandboxUnavailable::new(why, text));
     }
@@ -834,7 +840,6 @@ fn exit_code_of(status: std::process::ExitStatus) -> i64 {
 struct CleanupGuard {
     unit: String,
     pid: Option<u32>,
-    manage_scope: bool,
     armed: bool,
 }
 
@@ -851,13 +856,13 @@ impl Drop for CleanupGuard {
         }
         self.armed = false;
         if let Some(pid) = self.pid {
-            let _ = kill_tree(pid);
+            if stat_fields(pid).is_some_and(|(_, parent)| parent == std::process::id()) {
+                let _ = kill_tree(pid);
+            }
         }
-        if self.manage_scope {
-            let _ = kill_scope_blocking(&self.unit);
-            let _ = systemctl_blocking(&["kill", "--signal=SIGKILL", &self.unit]);
-            let _ = systemctl_blocking(&["stop", &self.unit]);
-        }
+        let _ = kill_scope_blocking(&self.unit);
+        let _ = systemctl_blocking(&["kill", "--signal=SIGKILL", &self.unit]);
+        let _ = systemctl_blocking(&["stop", &self.unit]);
     }
 }
 
@@ -875,10 +880,13 @@ async fn systemctl(args: &[&str]) -> Result<i64, SandboxUnavailable> {
     Ok(status.code().map(i64::from).unwrap_or(-1))
 }
 
-async fn load_state(unit: &str) -> Result<String, SandboxUnavailable> {
+async fn show_property(unit: &str, name: &str) -> Result<String, SandboxUnavailable> {
     let output = tokio::process::Command::new("systemctl")
         .arg("--user")
-        .args(["show", "--property=LoadState", "--value", unit])
+        .arg("show")
+        .arg(format!("--property={name}"))
+        .arg("--value")
+        .arg(unit)
         .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -899,6 +907,10 @@ async fn load_state(unit: &str) -> Result<String, SandboxUnavailable> {
         return Err(SandboxUnavailable::new(why, ""));
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+async fn load_state(unit: &str) -> Result<String, SandboxUnavailable> {
+    show_property(unit, "LoadState").await
 }
 
 async fn unit_is_free(unit: &str) -> bool {
@@ -1030,74 +1042,103 @@ fn send_sigkill(pid: u32) -> Result<(), SandboxUnavailable> {
 fn kill_tree(root: u32) -> Result<(), SandboxUnavailable> {
     let mut children = descendants(root);
     children.reverse();
+    let mut first_error = None;
     for child in children {
-        send_sigkill(child)?;
+        if let Err(error) = send_sigkill(child) {
+            if first_error.is_none() {
+                first_error = Some(error);
+            }
+        }
     }
-    send_sigkill(root)
+    if let Err(error) = send_sigkill(root) {
+        if first_error.is_none() {
+            first_error = Some(error);
+        }
+    }
+    match first_error {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
 }
 
 fn kill_scope_blocking(unit: &str) -> Result<(), SandboxUnavailable> {
-    for _ in 0..4 {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
         let pids = live_scope_pids(unit);
         if pids.is_empty() {
             return Ok(());
         }
         for pid in pids {
-            send_sigkill(pid)?;
+            let _ = send_sigkill(pid);
+        }
+        if Instant::now() >= deadline {
+            if live_scope_pids(unit).is_empty() {
+                return Ok(());
+            }
+            return Err(SandboxUnavailable::new(
+                format!("processes of {unit} still running"),
+                "",
+            ));
         }
         std::thread::sleep(Duration::from_millis(5));
-    }
-    if live_scope_pids(unit).is_empty() {
-        Ok(())
-    } else {
-        Err(SandboxUnavailable::new(
-            format!("processes of {unit} still running"),
-            "",
-        ))
     }
 }
 
 async fn kill_scope_async(unit: &str) -> Result<(), SandboxUnavailable> {
-    for _ in 0..5 {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
         let pids = live_scope_pids(unit);
         if pids.is_empty() {
             return Ok(());
         }
         for pid in pids {
-            send_sigkill(pid)?;
+            let _ = send_sigkill(pid);
+        }
+        if Instant::now() >= deadline {
+            if live_scope_pids(unit).is_empty() {
+                return Ok(());
+            }
+            return Err(SandboxUnavailable::new(
+                format!("processes of {unit} still running"),
+                "",
+            ));
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    if live_scope_pids(unit).is_empty() {
-        Ok(())
-    } else {
-        Err(SandboxUnavailable::new(
-            format!("processes of {unit} still running"),
-            "",
-        ))
     }
 }
 
 async fn kill_tree_async(
     process: &mut tokio::process::Child,
 ) -> Result<(), SandboxUnavailable> {
+    let mut kill_error = None;
     match process.id() {
-        Some(pid) => kill_tree(pid)?,
+        Some(pid) => {
+            if let Err(error) = kill_tree(pid) {
+                kill_error = Some(error);
+            }
+        }
         None => {
-            process
-                .start_kill()
-                .map_err(|error| SandboxUnavailable::new(error.to_string(), ""))?;
+            if let Err(error) = process.start_kill() {
+                kill_error = Some(SandboxUnavailable::new(error.to_string(), ""));
+            }
         }
     }
     match tokio::time::timeout(Duration::from_secs(1), process.wait()).await {
         Ok(Ok(_)) => Ok(()),
         Ok(Err(error)) => Err(SandboxUnavailable::new(error.to_string(), "")),
         Err(_) => {
-            process
-                .kill()
-                .await
-                .map_err(|error| SandboxUnavailable::new(error.to_string(), ""))?;
-            Ok(())
+            if let Err(error) = process.start_kill() {
+                if kill_error.is_none() {
+                    kill_error = Some(SandboxUnavailable::new(error.to_string(), ""));
+                }
+            }
+            match tokio::time::timeout(Duration::from_secs(1), process.wait()).await {
+                Ok(Ok(_)) => Ok(()),
+                Ok(Err(error)) => Err(SandboxUnavailable::new(error.to_string(), "")),
+                Err(_) => Err(kill_error.unwrap_or_else(|| {
+                    SandboxUnavailable::new("process of the sandbox was not reaped", "")
+                })),
+            }
         }
     }
 }
@@ -1106,42 +1147,16 @@ pub async fn stop(
     unit: &str,
     process: &mut tokio::process::Child,
 ) -> Result<(), SandboxUnavailable> {
-    stop_with(unit, process, true).await
-}
-
-async fn stop_with(
-    unit: &str,
-    process: &mut tokio::process::Child,
-    manage_scope: bool,
-) -> Result<(), SandboxUnavailable> {
-    if !manage_scope {
-        if matches!(process.try_wait(), Ok(Some(_))) {
-            return Ok(());
-        }
-        return kill_tree_async(process).await;
-    }
     let deadline = Instant::now() + Duration::from_secs(10);
     let retry_end = Instant::now() + Duration::from_millis(500);
-    let mut scope_killed = false;
-    let mut manager_unreachable = false;
+    let mut killed = false;
     loop {
         match systemctl(&["kill", "--signal=SIGKILL", unit]).await {
             Ok(0) => {
-                scope_killed = true;
+                killed = true;
                 break;
             }
-            Ok(_) => match load_state(unit).await {
-                Ok(state) if state == "not-found" => {}
-                Ok(_) => {}
-                Err(_) => {
-                    manager_unreachable = true;
-                    break;
-                }
-            },
-            Err(_) => {
-                manager_unreachable = true;
-                break;
-            }
+            Ok(_) | Err(_) => {}
         }
         if matches!(process.try_wait(), Ok(Some(_))) {
             break;
@@ -1151,125 +1166,55 @@ async fn stop_with(
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    let mut exited = matches!(process.try_wait(), Ok(Some(_)));
-    let mut cleanup_error: Option<SandboxUnavailable> = None;
-    if manager_unreachable {
-        if let Err(error) = kill_scope_async(unit).await {
-            cleanup_error = Some(error);
-        }
-        if !exited {
-            if let Err(error) = kill_tree_async(process).await {
-                if cleanup_error.is_none() {
-                    cleanup_error = Some(error);
-                }
-            } else {
-                exited = true;
+    let mut reaped = matches!(process.try_wait(), Ok(Some(_)));
+    let mut reap_error: Option<SandboxUnavailable> = None;
+    if !reaped && killed {
+        match tokio::time::timeout_at(
+            tokio::time::Instant::from_std(deadline),
+            process.wait(),
+        )
+        .await
+        {
+            Ok(Ok(_)) => reaped = true,
+            Ok(Err(error)) => {
+                reap_error = Some(SandboxUnavailable::new(error.to_string(), ""));
             }
-        }
-        if let Err(error) = kill_scope_async(unit).await {
-            if cleanup_error.is_none() {
-                cleanup_error = Some(error);
-            }
-        }
-    } else if !exited {
-        if scope_killed {
-            match tokio::time::timeout_at(
-                tokio::time::Instant::from_std(deadline),
-                process.wait(),
-            )
-            .await
-            {
-                Ok(Ok(_)) => exited = true,
-                Ok(Err(error)) => {
-                    cleanup_error = Some(SandboxUnavailable::new(error.to_string(), ""));
-                }
-                Err(_) => {
-                    if let Err(error) = kill_tree_async(process).await {
-                        cleanup_error = Some(error);
-                    } else {
-                        exited = true;
-                    }
-                    if let Err(error) = kill_scope_async(unit).await {
-                        if cleanup_error.is_none() {
-                            cleanup_error = Some(error);
-                        }
-                    }
-                }
-            }
-        } else if let Err(error) = kill_tree_async(process).await {
-            cleanup_error = Some(error);
-        } else {
-            exited = true;
-            if let Err(error) = kill_scope_async(unit).await {
-                cleanup_error = Some(error);
-            }
+            Err(_) => {}
         }
     }
-    if !manager_unreachable {
-        match systemctl(&["stop", unit]).await {
-            Ok(0) => {}
-            Ok(code) => match load_state(unit).await {
-                Ok(state) if state == "not-found" => {}
-                Ok(state) => {
-                    let _ = kill_scope_async(unit).await;
-                    if cleanup_error.is_none() {
-                        cleanup_error = Some(SandboxUnavailable::new(
-                            format!(
-                                "systemctl --user stop {unit} exited {code} (unit {state})"
-                            ),
-                            "",
-                        ));
-                    }
-                }
-                Err(error) => {
-                    let _ = kill_scope_async(unit).await;
-                    if !exited && cleanup_error.is_none() {
-                        cleanup_error = Some(error);
-                    }
-                }
-            },
+    if !reaped {
+        match kill_tree_async(process).await {
+            Ok(()) => reaped = true,
             Err(error) => {
-                let _ = kill_scope_async(unit).await;
-                if !exited && cleanup_error.is_none() {
-                    cleanup_error = Some(error);
+                if reap_error.is_none() {
+                    reap_error = Some(error);
                 }
             }
         }
     }
-    match cleanup_error {
-        Some(error) => Err(error),
-        None => Ok(()),
+    let _ = systemctl(&["stop", unit]).await;
+    if let Err(error) = kill_scope_async(unit).await {
+        return Err(error);
     }
+    if !reaped {
+        return Err(reap_error.unwrap_or_else(|| {
+            SandboxUnavailable::new(format!("process of {unit} was not reaped"), "")
+        }));
+    }
+    Ok(())
 }
 
 /// The hard part of the kill switch: end every sandbox of this installation.
 pub async fn kill_all(slice_: &str) -> Result<(), SandboxUnavailable> {
-    let mut errors: Vec<String> = Vec::new();
-    match systemctl(&["kill", "--signal=SIGKILL", slice_]).await {
-        Ok(0) => {}
-        Ok(code) => match load_state(slice_).await {
-            Ok(state) if state == "not-found" => {}
-            Ok(state) => errors.push(format!(
-                "systemctl --user kill {slice_} exited {code} (unit {state})"
-            )),
-            Err(error) => return Err(error),
-        },
-        Err(error) => return Err(error),
-    }
-    match systemctl(&["stop", slice_]).await {
-        Ok(0) => {}
-        Ok(code) => match load_state(slice_).await {
-            Ok(state) if state == "not-found" => {}
-            Ok(state) => errors.push(format!(
-                "systemctl --user stop {slice_} exited {code} (unit {state})"
-            )),
-            Err(error) => return Err(error),
-        },
-        Err(error) => return Err(error),
-    }
-    if errors.is_empty() {
+    let _ = systemctl(&["kill", "--signal=SIGKILL", slice_]).await;
+    let _ = systemctl(&["stop", slice_]).await;
+    let state = show_property(slice_, "ActiveState").await?;
+    if matches!(state.as_str(), "inactive" | "failed" | "not-found") {
         Ok(())
     } else {
-        Err(SandboxUnavailable::new(errors.join("; "), ""))
+        Err(SandboxUnavailable::new(
+            format!("slice {slice_} is still {state}"),
+            "",
+        ))
     }
 }

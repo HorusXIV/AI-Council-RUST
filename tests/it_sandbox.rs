@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use ai_council::security::sandbox::{
-    Completed, Limits, Sandbox, SandboxUnavailable, kill_all, run,
+    Completed, Limits, Sandbox, SandboxUnavailable, kill_all, run, scope, supervise,
 };
 use common::base;
 use tempfile::TempDir;
@@ -69,6 +69,15 @@ fn slice() -> String {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     format!(
         "aictest{}-{}.slice",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+fn unit() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    format!(
+        "aictest{}-{}.scope",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     )
@@ -400,3 +409,181 @@ async fn test_exit_code_is_passed_on() {
     assert_eq!(sh(&box_, "exit 7", 30.0).await.exit_code, 7);
 }
 
+
+#[tokio::test]
+async fn test_supervise_ends_a_leftover_after_the_program_exits() {
+    if unavailable() {
+        return;
+    }
+    let long = format!("sleep 9{}", std::process::id());
+    let first_unit = unit();
+    let mut argv = scope(&Limits::default(), &first_unit, &slice(), 10.0);
+    argv.extend(bash(&format!(
+        "echo 'Failed to x'; setsid {long}6 >/dev/null 2>&1 & sleep 0.3; exit 1"
+    )));
+    let result = supervise(
+        &argv,
+        &first_unit,
+        10.0,
+        100_000,
+        &[],
+        None,
+        CancellationToken::new(),
+    )
+    .await;
+    assert!(result.is_err(), "program output was treated as a start failure");
+    assert_nothing_named(&format!("{long}6"));
+
+    let second_unit = unit();
+    let mut argv = scope(&Limits::default(), &second_unit, &slice(), 10.0);
+    argv.extend(bash(&format!(
+        "echo ordinary; setsid {long}7 >/dev/null 2>&1 & sleep 0.3; exit 0"
+    )));
+    let result = supervise(
+        &argv,
+        &second_unit,
+        10.0,
+        100_000,
+        &[],
+        None,
+        CancellationToken::new(),
+    )
+    .await
+    .expect("run scope");
+    assert_eq!(result.exit_code, 0);
+    assert_nothing_named(&format!("{long}7"));
+}
+
+#[tokio::test]
+async fn test_supervise_ends_a_leftover_after_timeout_and_cancellation() {
+    if unavailable() {
+        return;
+    }
+    let long = format!("9{}", std::process::id());
+    let timeout_unit = unit();
+    let mut argv = scope(&Limits::default(), &timeout_unit, &slice(), 30.0);
+    argv.extend(bash(&format!(
+        "setsid sleep {long}1 >/dev/null 2>&1 & sleep 30"
+    )));
+    let result = supervise(
+        &argv,
+        &timeout_unit,
+        2.0,
+        100_000,
+        &[],
+        None,
+        CancellationToken::new(),
+    )
+    .await
+    .expect("supervise timeout");
+    assert!(result.timed_out);
+    assert_nothing_named(&format!("sleep {long}1"));
+
+    let cancel_unit = unit();
+    let mut argv = scope(&Limits::default(), &cancel_unit, &slice(), 30.0);
+    argv.extend(bash(&format!(
+        "setsid sleep {long}2 >/dev/null 2>&1 & sleep 30"
+    )));
+    let cancel = CancellationToken::new();
+    let token = cancel.clone();
+    let task_unit = cancel_unit.clone();
+    let task = tokio::spawn(async move {
+        supervise(
+            &argv,
+            &task_unit,
+            30.0,
+            100_000,
+            &[],
+            None,
+            token,
+        )
+        .await
+    });
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    cancel.cancel();
+    let result = tokio::time::timeout(Duration::from_secs(15), task)
+        .await
+        .expect("cancelled supervise ended")
+        .expect("join cancelled supervise")
+        .expect("cancelled result");
+    assert_eq!(result.exit_code, -9);
+    assert_nothing_named(&format!("sleep {long}2"));
+}
+
+#[tokio::test]
+async fn test_kill_all_on_a_slice_that_was_never_used() {
+    if unavailable() {
+        return;
+    }
+    let unused = slice();
+    kill_all(&unused).await.expect("kill unused slice");
+    kill_all(&unused).await.expect("kill unused slice again");
+}
+
+#[tokio::test]
+async fn test_supervise_refuses_an_existing_unit() {
+    if unavailable() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("create marker folder");
+    let marker = temp.path().join("started");
+    let long = format!("9{}", std::process::id());
+    let existing = unit();
+    let existing_slice = slice();
+    let mut argv = scope(&Limits::default(), &existing, &existing_slice, 30.0);
+    argv.extend(bash(&format!(
+        "touch '{}'; sleep {long}9",
+        marker.display()
+    )));
+    let cancel = CancellationToken::new();
+    let token = cancel.clone();
+    let task_unit = existing.clone();
+    let task = tokio::spawn(async move {
+        supervise(
+            &argv,
+            &task_unit,
+            30.0,
+            100_000,
+            &[],
+            None,
+            token,
+        )
+        .await
+    });
+    let started = Instant::now();
+    while !marker.exists() {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "first scope did not start"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let mut second = scope(&Limits::default(), &existing, &existing_slice, 30.0);
+    second.extend(bash("true"));
+    let error = supervise(
+        &second,
+        &existing,
+        10.0,
+        100_000,
+        &[],
+        None,
+        CancellationToken::new(),
+    )
+    .await
+    .expect_err("existing unit was started again");
+    assert!(
+        error.why.contains("already exists"),
+        "unexpected error: {}",
+        error.why
+    );
+    assert!(marker.exists(), "first scope disappeared");
+    assert!(!task.is_finished(), "first scope was stopped");
+    cancel.cancel();
+    let first = tokio::time::timeout(Duration::from_secs(15), task)
+        .await
+        .expect("first scope stopped")
+        .expect("join first scope")
+        .expect("cancelled first scope");
+    assert_eq!(first.exit_code, -9);
+    assert_nothing_named(&format!("sleep {long}9"));
+}
