@@ -2,8 +2,14 @@
 //!
 //! What a person can decide, for the CLI and the web page alike.
 
+use std::ffi::OsString;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
+use std::process::Stdio;
 use std::rc::Rc;
+use std::sync::LazyLock;
+
+use regex::Regex;
 
 use crate::compat;
 use crate::config::Settings;
@@ -17,6 +23,9 @@ use crate::orchestrator::store::{StoreError, TaskFields, TaskStore};
 use crate::remote::GITHUB;
 use crate::security::sandbox::{self, SandboxUnavailable};
 use crate::workspace::{self, GitError, SourceError, WorkspaceError};
+
+static PASSWORD_IN_ADDRESS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"//[^/@\s]+@").expect("address pattern"));
 
 #[derive(Debug, thiserror::Error)]
 pub enum ControlError {
@@ -71,6 +80,39 @@ fn systemctl_installed() -> bool {
             std::fs::metadata(folder.join("systemctl"))
                 .is_ok_and(|meta| meta.is_file())
         })
+    })
+}
+
+/// Runs git for a person's own push: their environment and login, no hooks, and no time limit.
+async fn push_git(
+    source: &Path,
+    git_dir: &Path,
+    args: &[OsString],
+) -> Result<std::process::Output, ControlError> {
+    let mut command = tokio::process::Command::new("git");
+    let mut git_dir_arg = b"--git-dir=".to_vec();
+    git_dir_arg.extend_from_slice(git_dir.as_os_str().as_bytes());
+    command.arg(OsString::from_vec(git_dir_arg));
+    command.arg("-c").arg("core.hooksPath=/dev/null");
+    command.args(args);
+    command.env_clear();
+    for (key, value) in std::env::vars_os() {
+        let elsewhere = key
+            .to_str()
+            .is_some_and(|name| workspace::ELSEWHERE.contains(&name));
+        if !elsewhere {
+            command.env(key, value);
+        }
+    }
+    command.current_dir(source);
+    command.stdin(Stdio::inherit());
+    command.stdout(Stdio::piped());
+    command.stderr(Stdio::piped());
+    let child = command.spawn().map_err(|error| {
+        WorkspaceError::Git(GitError(format!("git could not be started: git: {error}")))
+    })?;
+    child.wait_with_output().await.map_err(|error| {
+        WorkspaceError::Git(GitError(format!("git could not be waited for: {error}"))).into()
     })
 }
 
@@ -230,61 +272,59 @@ impl Control {
         branch: &str,
         commit: &str,
     ) -> Result<Vec<String>, ControlError> {
-        let address = match workspace::as_person(
+        let git_dir = workspace::git_dir(source)?;
+        let remote = push_git(
             source,
-            &["remote", "get-url", "--push", "origin"],
-            None,
-            None,
+            &git_dir,
+            &[
+                OsString::from("remote"),
+                OsString::from("get-url"),
+                OsString::from("--push"),
+                OsString::from("origin"),
+            ],
         )
-        .await
-        {
-            Ok(address) => address,
-            Err(WorkspaceError::Git(_)) => {
-                return Err(Self::no_origin(branch).into());
-            }
-            Err(other) => return Err(other.into()),
-        };
-        if address.is_empty() || address == "origin" {
+        .await?;
+        let address = compat::decode_surrogate(&remote.stdout);
+        let address = address.trim();
+        if !remote.status.success() || address.is_empty() || address == "origin" {
             return Err(Self::no_origin(branch).into());
         }
         let refname = format!("refs/heads/{branch}");
         let lease = format!("--force-with-lease={refname}:");
         let target = format!("{commit}:{refname}");
-        match workspace::as_person(
+        let done = push_git(
             source,
+            &git_dir,
             &[
-                "push",
-                "--quiet",
-                "--no-follow-tags",
-                "--recurse-submodules=no",
-                &lease,
-                "origin",
-                &target,
+                OsString::from("push"),
+                OsString::from("--quiet"),
+                OsString::from("--no-follow-tags"),
+                OsString::from("--recurse-submodules=no"),
+                OsString::from(lease),
+                OsString::from("origin"),
+                OsString::from(target),
             ],
-            None,
-            None,
         )
-        .await
-        {
-            Ok(_) => Ok(vec![format!(
-                "Pushed to origin. Open the pull request: {}",
-                page(&address, branch)
-            )]),
-            Err(WorkspaceError::Git(GitError(said))) => {
-                let said = said.strip_prefix("git push failed: ").unwrap_or(&said);
-                let count = said.chars().count();
-                let tail: String = if count <= 500 {
-                    said.to_string()
-                } else {
-                    said.chars().skip(count - 500).collect()
-                };
-                Err(NotPossible(format!(
-                    "the branch {branch} is there, but could not be pushed: {tail}"
-                ))
-                .into())
-            }
-            Err(other) => Err(other.into()),
+        .await?;
+        if !done.status.success() {
+            let said = String::from_utf8_lossy(&done.stderr);
+            let trimmed = said.trim();
+            let count = trimmed.chars().count();
+            let tail: String = if count <= 500 {
+                trimmed.to_string()
+            } else {
+                trimmed.chars().skip(count - 500).collect()
+            };
+            let tail = PASSWORD_IN_ADDRESS.replace_all(&tail, "//");
+            return Err(NotPossible(format!(
+                "the branch {branch} is there, but could not be pushed: {tail}"
+            ))
+            .into());
         }
+        Ok(vec![format!(
+            "Pushed to origin. Open the pull request: {}",
+            page(address, branch)
+        )])
     }
 
     fn no_origin(branch: &str) -> NotPossible {

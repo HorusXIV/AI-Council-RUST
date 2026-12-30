@@ -33,6 +33,8 @@ fn ensure_person() {
         // SAFETY: called before any git command in this test binary.
         unsafe {
             std::env::set_var("GIT_CONFIG_GLOBAL", &path);
+            // Let the test see whether a push keeps the person's own setting.
+            std::env::set_var("GIT_TERMINAL_PROMPT", "1");
         }
         folder
     });
@@ -660,6 +662,40 @@ async fn test_deliver_push_sends_only_the_new_branch_to_a_local_bare_origin_with
             ),
             refs
         );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_deliver_push_keeps_the_persons_login_environment() {
+    local(async {
+        let env = prepare_delivery();
+        let remote_folder = tempfile::tempdir().expect("remote folder");
+        let remote = remote_folder.path().join("remote.git");
+        init_bare(&remote);
+        base::git(
+            &env.source,
+            &["remote", "add", "origin", remote.to_str().unwrap()],
+        );
+        let seen = remote_folder.path().join("prompt");
+        let hook = remote.join("hooks").join("pre-receive");
+        fs::write(
+            &hook,
+            format!(
+                "#!/bin/sh\nprintf '%s' \"${{GIT_TERMINAL_PROMPT-unset}}\" > '{}'\n",
+                seen.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let _commit = finished_job(&env).await;
+        let control = Control::new(Rc::clone(&env.settings), Rc::clone(&env.db));
+        control
+            .deliver(&env.job.id, None, Some(true))
+            .await
+            .unwrap();
+        assert_eq!(fs::read_to_string(&seen).unwrap(), "1");
     })
     .await;
 }
