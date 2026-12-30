@@ -1,0 +1,226 @@
+{
+  "id": [
+    {
+      "data": "",
+      "id": "e3b0c44298fc1c14"
+    },
+    {
+      "data": "sample report\n",
+      "id": "ea017d27aea7ec03"
+    },
+    {
+      "data": "picture bytes: ÿ",
+      "id": "512c7a17f382eac7"
+    }
+  ],
+  "take_in": [
+    {
+      "input": {
+        "name": "no OCR model",
+        "file": "report.pdf",
+        "data": "report one\n",
+        "pages": [
+          {
+            "number": 1,
+            "kind": "text",
+            "text": "native words"
+          },
+          {
+            "number": 2,
+            "kind": "scan",
+            "text": ""
+          },
+          {
+            "number": 3,
+            "kind": "mixed",
+            "text": "some native"
+          },
+          {
+            "number": 4,
+            "kind": "empty",
+            "text": ""
+          }
+        ],
+        "pictures": {},
+        "ocr": null
+      },
+      "result": {
+        "taken": {
+          "document": {
+            "id": "8af1d4bee0cbd9da",
+            "name": "report.pdf",
+            "pages": 4
+          },
+          "read": 0,
+          "missing": {
+            "2": "it is a picture, and no OCR model may see it",
+            "3": "it is a picture, and no OCR model may see it"
+          }
+        },
+        "entries": [
+          {
+            "number": 1,
+            "source": "native",
+            "text": "native words"
+          },
+          {
+            "number": 2,
+            "source": "none",
+            "text": ""
+          },
+          {
+            "number": 3,
+            "source": "native",
+            "text": "some native"
+          },
+          {
+            "number": 4,
+            "source": "none",
+            "text": ""
+          }
+        ],
+        "pictures": []
+      }
+    },
+    {
+      "input": {
+        "name": "OCR reads every picture",
+        "file": "report.pdf",
+        "data": "report one\n",
+        "pages": [
+          {
+            "number": 1,
+            "kind": "text",
+            "text": "native words"
+          },
+          {
+            "number": 2,
+            "kind": "scan",
+            "text": ""
+          },
+          {
+            "number": 3,
+            "kind": "mixed",
+            "text": "some native"
+          },
+          {
+            "number": 4,
+            "kind": "empty",
+            "text": ""
+          }
+        ],
+        "pictures": {},
+        "ocr": {
+          "2": "seen",
+          "3": "seen"
+        }
+      },
+      "result": {
+        "taken": {
+          "document": {
+            "id": "8af1d4bee0cbd9da",
+            "name": "report.pdf",
+            "pages": 4
+          },
+          "read": 2,
+          "missing": {}
+        },
+        "entries": [
+          {
+            "number": 1,
+            "source": "native",
+            "text": "native words"
+          },
+          {
+            "number": 2,
+            "source": "ocr",
+            "text": "seen"
+          },
+          {
+            "number": 3,
+            "source": "ocr",
+            "text": "some native\n\nseen"
+          },
+          {
+            "number": 4,
+            "source": "none",
+            "text": ""
+          }
+        ],
+        "pictures": [
+          2,
+          3
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "some pictures fail",
+        "file": "scan.pdf",
+        "data": "report two\n",
+        "pages": [
+          {
+            "number": 1,
+            "kind": "scan",
+            "text": ""
+          },
+          {
+            "number": 2,
+            "kind": "mixed",
+            "text": "native text"
+          },
+          {
+            "number": 3,
+            "kind": "scan",
+            "text": ""
+          }
+        ],
+        "pictures": {
+          "3": {
+            "unreadable": "there is no page.png"
+          }
+        },
+        "ocr": {
+          "1": "__error__",
+          "2": ""
+        }
+      },
+      "result": {
+        "taken": {
+          "document": {
+            "id": "157bbb21e5c93a93",
+            "name": "scan.pdf",
+            "pages": 3
+          },
+          "read": 1,
+          "missing": {
+            "1": "no answer",
+            "3": "there is no page.png"
+          }
+        },
+        "entries": [
+          {
+            "number": 1,
+            "source": "none",
+            "text": ""
+          },
+          {
+            "number": 2,
+            "source": "ocr",
+            "text": "native text"
+          },
+          {
+            "number": 3,
+            "source": "none",
+            "text": ""
+          }
+        ],
+        "pictures": [
+          1,
+          2,
+          3
+        ]
+      }
+    }
+  ]
+}
