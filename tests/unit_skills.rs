@@ -33,7 +33,7 @@ fn py_files(folder: &Path, found: &mut Vec<PathBuf>) {
 #[test]
 fn test_the_three_required_skills_are_bundled_and_parsed() {
     let found: std::collections::HashMap<String, ai_council::skills::Skill> =
-        discover(&root().join("skills"))
+        discover(&root().join("skills")).unwrap()
             .into_iter()
             .map(|skill| (skill.id.clone(), skill))
             .collect();
@@ -54,7 +54,7 @@ fn test_the_three_required_skills_are_bundled_and_parsed() {
 fn test_discover_ignores_missing_hidden_and_symlinked_entries() {
     let tmp = tempfile::tempdir().unwrap();
     let base = tmp.path();
-    assert!(discover(&base.join("missing")).is_empty());
+    assert!(discover(&base.join("missing")).unwrap().is_empty());
     let skills = base.join("skills");
     fs::create_dir(&skills).unwrap();
     let outside = base.join("outside");
@@ -91,7 +91,7 @@ fn test_discover_ignores_missing_hidden_and_symlinked_entries() {
     )
     .unwrap();
 
-    let found: Vec<(String, String, String)> = discover(&skills)
+    let found: Vec<(String, String, String)> = discover(&skills).unwrap()
         .into_iter()
         .map(|skill| (skill.id, skill.name, skill.description))
         .collect();
@@ -113,9 +113,28 @@ fn test_discover_ignores_missing_hidden_and_symlinked_entries() {
 }
 
 #[test]
+fn test_discover_reports_an_unreadable_skill_file() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if nix::unistd::geteuid().is_root() {
+        println!("skipped: running as root");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let skills = tmp.path().join("skills");
+    fs::create_dir_all(skills.join("hidden")).unwrap();
+    let file = skills.join("hidden/SKILL.md");
+    fs::write(&file, "---\nname: hidden\n---\n").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+    let error = discover(&skills).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+#[test]
 fn test_catalog_formats_entries_and_is_empty_without_skills() {
     assert_eq!(catalog(&[]), "");
-    let text = catalog(&discover(&root().join("skills")));
+    let text = catalog(&discover(&root().join("skills")).unwrap());
     assert!(text.contains("need_files"));
     for name in ["ponytail", "scientific-writing", "stop-slop"] {
         assert!(text.contains(&format!("`/skills/{name}/SKILL.md`")));
@@ -140,7 +159,7 @@ fn test_skill_reader_quotes_skills_lists_supporting_files_and_blocks_escape() {
     fs::write(demo.join("references/guide.md"), "Guide body.\n").unwrap();
     symlink(&secret, demo.join("references/escape.md")).unwrap();
 
-    let skills = discover(&skills_root);
+    let skills = discover(&skills_root).unwrap();
     let mut reader = SkillReader::new(&skills_root, &skills, 10_000);
     assert!(is_skill_path("/skills/demo/SKILL.md") && is_skill_path("/skills"));
     assert!(!is_skill_path("skills/demo/SKILL.md"));
@@ -185,7 +204,7 @@ fn test_skill_reader_respects_budget() {
         ),
     )
     .unwrap();
-    let mut reader = SkillReader::new(&skills_root, &discover(&skills_root), 1000);
+    let mut reader = SkillReader::new(&skills_root, &discover(&skills_root).unwrap(), 1000);
     let out = reader.quote(["/skills/big/SKILL.md"], Some(50));
     assert!(out.contains("[cut after 50 characters]"));
     assert_eq!(reader.left(), 0);

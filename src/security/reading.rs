@@ -69,7 +69,7 @@ impl Reader {
     pub fn names(&self) -> Vec<String> {
         let mut found = Vec::new();
         if let Ok(root) = open_root_dir(&self.root) {
-            walk_names(root.as_fd(), "", &mut found);
+            walk_names(root, &mut found);
         }
         found
             .into_iter()
@@ -251,11 +251,37 @@ fn resolve_path(path: &Path) -> PathBuf {
     }
 }
 
-fn walk_names(fd: BorrowedFd, relative: &str, found: &mut Vec<String>) {
-    let entries = match read_entries(fd) {
-        Ok(entries) => entries,
-        Err(_) => return,
-    };
+fn walk_names(root: OwnedFd, found: &mut Vec<String>) {
+    let mut stack: Vec<(OwnedFd, String, Vec<String>)> = Vec::new();
+    if let Some(frame) = names_frame(root, "", found) {
+        stack.push(frame);
+    }
+    while let Some(mut frame) = stack.pop() {
+        let Some(dir) = frame.2.pop() else {
+            continue;
+        };
+        let child_relative = if frame.1.is_empty() {
+            dir.clone()
+        } else {
+            format!("{}/{dir}", frame.1)
+        };
+        let Ok(child) = open_child_dir(frame.0.as_fd(), &dir) else {
+            stack.push(frame);
+            continue;
+        };
+        stack.push(frame);
+        if let Some(child_frame) = names_frame(child, &child_relative, found) {
+            stack.push(child_frame);
+        }
+    }
+}
+
+fn names_frame(
+    fd: OwnedFd,
+    relative: &str,
+    found: &mut Vec<String>,
+) -> Option<(OwnedFd, String, Vec<String>)> {
+    let entries = read_entries(fd.as_fd()).ok()?;
     let mut dirs: Vec<String> = Vec::new();
     let mut files: Vec<String> = Vec::new();
     for entry in entries {
@@ -267,6 +293,7 @@ fn walk_names(fd: BorrowedFd, relative: &str, found: &mut Vec<String>) {
     }
     dirs.retain(|name| name != ".git");
     dirs.sort();
+    dirs.reverse();
     files.sort();
     for file in files {
         if file == ".git" {
@@ -279,17 +306,7 @@ fn walk_names(fd: BorrowedFd, relative: &str, found: &mut Vec<String>) {
         };
         found.push(name);
     }
-    for dir in dirs {
-        let Ok(child) = open_child_dir(fd, &dir) else {
-            continue;
-        };
-        let child_relative = if relative.is_empty() {
-            dir
-        } else {
-            format!("{relative}/{dir}")
-        };
-        walk_names(child.as_fd(), &child_relative, found);
-    }
+    Some((fd, relative.to_string(), dirs))
 }
 
 pub(crate) struct DirEntry {
@@ -378,7 +395,7 @@ pub(crate) fn read_entries(fd: BorrowedFd) -> io::Result<Vec<DirEntry>> {
         if name == "." || name == ".." {
             continue;
         }
-        let is_dir = match fstatat(fd, name, AtFlags::AT_SYMLINK_NOFOLLOW) {
+        let is_dir = match fstatat(fd, name, AtFlags::empty()) {
             Ok(stat) => is_dir_mode(stat.st_mode),
             Err(_) => false,
         };

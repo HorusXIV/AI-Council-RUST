@@ -4,8 +4,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::Read;
-use std::os::fd::{AsFd, BorrowedFd};
+use std::io::{self, Read};
+use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
@@ -101,18 +101,14 @@ pub fn frontmatter(text: &str) -> HashMap<String, String> {
 }
 
 /// All valid bundled skills in `folder`, sorted by id. Missing folders yield nothing; symlinks are ignored.
-pub fn discover<R: AsRef<Path>>(folder: R) -> Vec<Skill> {
+pub fn discover<R: AsRef<Path>>(folder: R) -> io::Result<Vec<Skill>> {
     let folder = folder.as_ref();
-    let Ok(root_path) = fs::canonicalize(folder) else {
-        return Vec::new();
-    };
-    let Ok(root) = open_root_dir(&root_path) else {
-        return Vec::new();
-    };
-    let entries = match read_entries(root.as_fd()) {
-        Ok(entries) => entries,
-        Err(_) => return Vec::new(),
-    };
+    if !folder.is_dir() {
+        return Ok(Vec::new());
+    }
+    let root_path = fs::canonicalize(folder)?;
+    let root = open_root_dir(&root_path)?;
+    let entries = read_entries(root.as_fd())?;
     let mut ids: Vec<String> = entries
         .into_iter()
         .filter(|entry| entry.is_dir && !entry.name.starts_with('.'))
@@ -121,14 +117,20 @@ pub fn discover<R: AsRef<Path>>(folder: R) -> Vec<Skill> {
     ids.sort();
     let mut found = Vec::new();
     for id in ids {
-        let Ok(skill_dir) = open_child_dir(root.as_fd(), &id) else {
-            continue;
+        let skill_dir = match open_child_dir(root.as_fd(), &id) {
+            Ok(skill_dir) => skill_dir,
+            Err(error) if is_missing_entry(&error) || error.kind() == io::ErrorKind::PermissionDenied => {
+                continue;
+            }
+            Err(error) => return Err(error),
         };
-        let Ok(mut file) = open_regular_in(skill_dir.as_fd(), "SKILL.md") else {
-            continue;
+        let mut file = match open_regular_in(skill_dir.as_fd(), "SKILL.md") {
+            Ok(file) => file,
+            Err(error) if is_missing_entry(&error) => continue,
+            Err(error) => return Err(error),
         };
         let mut data = Vec::new();
-        file.read_to_end(&mut data).expect("read SKILL.md");
+        file.read_to_end(&mut data)?;
         let text = String::from_utf8_lossy(&data);
         let fm = frontmatter(&text);
         let name = normalize(fm.get("name").map(String::as_str).unwrap_or(""));
@@ -141,7 +143,20 @@ pub fn discover<R: AsRef<Path>>(folder: R) -> Vec<Skill> {
             path: folder.join(&id),
         });
     }
-    found
+    Ok(found)
+}
+
+fn is_missing_entry(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::InvalidInput
+    ) || matches!(
+        error.raw_os_error(),
+        Some(code)
+            if code == nix::libc::ENOENT
+                || code == nix::libc::ELOOP
+                || code == nix::libc::ENOTDIR
+    )
 }
 
 fn normalize(text: &str) -> String {
@@ -176,16 +191,43 @@ pub fn is_skill_path(path: &str) -> bool {
 fn supporting_files(skill: &Skill) -> Vec<String> {
     let mut files = Vec::new();
     if let Ok(root) = open_root_dir(&skill.path) {
-        walk_supporting(root.as_fd(), &skill.id, "", &mut files);
+        walk_supporting(root, &skill.id, &mut files);
     }
     files
 }
 
-fn walk_supporting(fd: BorrowedFd, id: &str, relative: &str, files: &mut Vec<String>) {
-    let entries = match read_entries(fd) {
-        Ok(entries) => entries,
-        Err(_) => return,
-    };
+fn walk_supporting(root: OwnedFd, id: &str, files: &mut Vec<String>) {
+    let mut stack: Vec<(OwnedFd, String, Vec<String>)> = Vec::new();
+    if let Some(frame) = supporting_frame(root, id, "", files) {
+        stack.push(frame);
+    }
+    while let Some(mut frame) = stack.pop() {
+        let Some(dir) = frame.2.pop() else {
+            continue;
+        };
+        let child_relative = if frame.1.is_empty() {
+            dir.clone()
+        } else {
+            format!("{}/{dir}", frame.1)
+        };
+        let Ok(child) = open_child_dir(frame.0.as_fd(), &dir) else {
+            stack.push(frame);
+            continue;
+        };
+        stack.push(frame);
+        if let Some(child_frame) = supporting_frame(child, id, &child_relative, files) {
+            stack.push(child_frame);
+        }
+    }
+}
+
+fn supporting_frame(
+    fd: OwnedFd,
+    id: &str,
+    relative: &str,
+    files: &mut Vec<String>,
+) -> Option<(OwnedFd, String, Vec<String>)> {
+    let entries = read_entries(fd.as_fd()).ok()?;
     let mut dirs: Vec<String> = Vec::new();
     let mut names: Vec<String> = Vec::new();
     for entry in entries {
@@ -197,6 +239,7 @@ fn walk_supporting(fd: BorrowedFd, id: &str, relative: &str, files: &mut Vec<Str
     }
     dirs.retain(|name| !name.starts_with('.'));
     dirs.sort();
+    dirs.reverse();
     names.sort();
     for name in names {
         if name.starts_with('.') {
@@ -212,17 +255,7 @@ fn walk_supporting(fd: BorrowedFd, id: &str, relative: &str, files: &mut Vec<Str
         }
         files.push(format!("{PREFIX}{id}/{rel}"));
     }
-    for dir in dirs {
-        let Ok(child) = open_child_dir(fd, &dir) else {
-            continue;
-        };
-        let child_relative = if relative.is_empty() {
-            dir
-        } else {
-            format!("{relative}/{dir}")
-        };
-        walk_supporting(child.as_fd(), id, &child_relative, files);
-    }
+    Some((fd, relative.to_string(), dirs))
 }
 
 /// Quotes files from the trusted bundled `skills/` folder on demand for agents consulted in writing.

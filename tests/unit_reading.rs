@@ -38,6 +38,8 @@ fn test_listing() {
     let text = Reader::new(&root, 1000, None).listing(None);
     assert!(text.contains("server.sock"));
     assert!(text.contains("src/a.py"));
+    assert!(text.lines().any(|line| line == "link.txt"));
+    assert!(!text.lines().any(|line| line == "out"));
     assert!(!text.contains(".git\n"));
     assert!(!text.contains("out/secret.txt"));
     assert!(!text.contains(".env"));
