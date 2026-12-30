@@ -456,34 +456,187 @@ fn cancelled_completed(started: Instant) -> Completed {
 }
 
 fn matches_pattern(pattern: &str, text: &str) -> Result<bool, fancy_regex::Error> {
-    let regex = FancyRegex::new(pattern)?;
-    if regex.is_match(text)? {
-        return Ok(true);
-    }
-    if let Some(stripped) = text.strip_suffix('\n') {
-        if regex.is_match(stripped)? {
-            return Ok(true);
+    let regex = FancyRegex::new(&python_pattern(pattern))?;
+    regex.is_match(text)
+}
+
+/// Python's `$` also matches just before a final newline, while fancy-regex's `$` matches only the end. Rewrite
+/// non-multiline anchors to the same assertion without changing what lookarounds see.
+fn python_pattern(pattern: &str) -> String {
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut out = String::with_capacity(pattern.len());
+    let mut multiline: Vec<bool> = vec![false];
+    let mut ignore_space: Vec<bool> = vec![false];
+    let mut in_class = false;
+    let mut class_first = false;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if in_class {
+            out.push(c);
+            i += 1;
+            if c == '\\' {
+                if i < chars.len() {
+                    out.push(chars[i]);
+                    i += 1;
+                }
+                class_first = false;
+            } else if class_first {
+                if c == ']' {
+                    class_first = false;
+                } else if c != '^' {
+                    class_first = false;
+                }
+            } else if c == ']' {
+                in_class = false;
+            }
+            continue;
         }
+        if c == '\\' {
+            out.push(c);
+            i += 1;
+            if i < chars.len() {
+                out.push(chars[i]);
+                i += 1;
+            }
+            continue;
+        }
+        if c == '[' {
+            in_class = true;
+            class_first = true;
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        if *ignore_space.last().expect("flag frame") && c == '#' {
+            while i < chars.len() {
+                let ch = chars[i];
+                out.push(ch);
+                i += 1;
+                if ch == '\n' {
+                    break;
+                }
+            }
+            continue;
+        }
+        if c == '(' {
+            if i + 2 < chars.len() && chars[i + 1] == '?' && chars[i + 2] == '#' {
+                while i < chars.len() {
+                    let ch = chars[i];
+                    out.push(ch);
+                    i += 1;
+                    if ch == ')' {
+                        break;
+                    }
+                }
+                continue;
+            }
+            if i + 1 < chars.len() && chars[i + 1] == '?' {
+                let mut j = i + 2;
+                let mut neg = false;
+                let mut found = false;
+                let mut valid = true;
+                let mut multi = *multiline.last().expect("flag frame");
+                let mut space = *ignore_space.last().expect("flag frame");
+                while j < chars.len() {
+                    match chars[j] {
+                        '-' => {
+                            if neg {
+                                valid = false;
+                                break;
+                            }
+                            neg = true;
+                            j += 1;
+                        }
+                        'i' | 's' | 'U' | 'a' | 'u' | 'L' => {
+                            found = true;
+                            j += 1;
+                        }
+                        'm' => {
+                            multi = !neg;
+                            found = true;
+                            j += 1;
+                        }
+                        'x' => {
+                            space = !neg;
+                            found = true;
+                            j += 1;
+                        }
+                        ':' | ')' => break,
+                        _ => {
+                            valid = false;
+                            break;
+                        }
+                    }
+                }
+                if valid
+                    && found
+                    && j < chars.len()
+                    && (chars[j] == ':' || chars[j] == ')')
+                {
+                    for ch in &chars[i..=j] {
+                        out.push(*ch);
+                    }
+                    i = j + 1;
+                    if chars[j] == ':' {
+                        multiline.push(multi);
+                        ignore_space.push(space);
+                    } else {
+                        *multiline.last_mut().expect("flag frame") = multi;
+                        *ignore_space.last_mut().expect("flag frame") = space;
+                    }
+                    continue;
+                }
+            }
+            multiline.push(*multiline.last().expect("flag frame"));
+            ignore_space.push(*ignore_space.last().expect("flag frame"));
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        if c == ')' {
+            if multiline.len() > 1 {
+                multiline.pop();
+                ignore_space.pop();
+            }
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        if c == '$' {
+            if *multiline.last().expect("flag frame") {
+                out.push('$');
+            } else {
+                out.push_str("(?=\\n?\\z)");
+            }
+            i += 1;
+            continue;
+        }
+        out.push(c);
+        i += 1;
     }
-    Ok(false)
+    out
 }
 
 enum GlobPart {
     Recursive,
+    Parent,
     Named(glob::Pattern),
 }
 
 fn any_glob(tree: &Path, pattern: &str) -> Result<bool, GateError> {
     let parts = pattern
         .split('/')
-        .map(|part| {
-            if part == "**" {
-                Ok(GlobPart::Recursive)
-            } else {
-                Ok(GlobPart::Named(glob::Pattern::new(part)?))
-            }
+        .filter(|part| !part.is_empty() && *part != ".")
+        .map(|part| match part {
+            "**" => Ok(GlobPart::Recursive),
+            ".." => Ok(GlobPart::Parent),
+            _ => Ok(GlobPart::Named(glob::Pattern::new(part)?)),
         })
         .collect::<Result<Vec<GlobPart>, GateError>>()?;
+    if parts.is_empty() {
+        return Ok(false);
+    }
     Ok(glob_matches(tree, &parts))
 }
 
@@ -516,6 +669,13 @@ fn glob_matches(base: &Path, parts: &[GlobPart]) -> bool {
             }
             false
         }
+        GlobPart::Parent => {
+            let parent = base.join("..");
+            if rest.is_empty() {
+                return fs::symlink_metadata(&parent).is_ok();
+            }
+            glob_matches(&parent, rest)
+        }
         GlobPart::Named(pattern) => {
             let Ok(entries) = fs::read_dir(base) else {
                 return false;
@@ -528,14 +688,14 @@ fn glob_matches(base: &Path, parts: &[GlobPart]) -> bool {
                 if !pattern.matches_with(name, options) {
                     continue;
                 }
-                let path = entry.path();
                 if rest.is_empty() {
                     return true;
                 }
-                if fs::metadata(&path)
-                    .map(|meta| meta.is_dir())
+                if entry
+                    .file_type()
+                    .map(|kind| kind.is_dir())
                     .unwrap_or(false)
-                    && glob_matches(&path, rest)
+                    && glob_matches(&entry.path(), rest)
                 {
                     return true;
                 }

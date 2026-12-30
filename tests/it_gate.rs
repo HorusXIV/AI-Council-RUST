@@ -429,6 +429,36 @@ async fn test_patch_file_and_report_match_the_reference() {
 }
 
 #[tokio::test]
+async fn test_dot_segments_in_required_artifacts_are_ignored() {
+    local(async {
+        let _serial = serial().await;
+        let fixture = workspace(&[
+            ("app.py", "x = 1\n"),
+            ("docs/report.md", "report\n"),
+        ])
+        .await;
+        fs::write(fixture.tree.join("app.py"), "x = 2\n").expect("write app.py");
+        let task = task(json!({
+            "required_artifacts": [
+                "./docs/report.md",
+                "docs/./report.md",
+                "docs//report.md"
+            ]
+        }));
+        let gate = gate(&fixture, Rc::new(NoSandbox), None);
+        let report = gate
+            .judge(&job(), &task, "a1", None, CancellationToken::new())
+            .await
+            .expect("judge");
+
+        assert!(report.passed, "{report:?}");
+        assert!(report.violations.is_empty());
+        assert!(report.commands.is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn test_a_check_without_internet_is_repeated() {
     let mut pauses = OFFLINE
         .iter()
@@ -660,7 +690,7 @@ async fn test_latin1_change_patch_keeps_the_original_bytes() {
 }
 
 #[tokio::test]
-async fn test_recursive_required_artifact_does_not_follow_directory_symlinks() {
+async fn test_required_artifacts_do_not_follow_directory_symlinks() {
     local(async {
         let _serial = serial().await;
         ensure_person();
@@ -700,7 +730,7 @@ async fn test_recursive_required_artifact_does_not_follow_directory_symlinks() {
         };
         let head = fixture.spaces.head("j", None).await.expect("head");
         let task = task(json!({
-            "required_artifacts": ["docs/**/report.json"],
+            "required_artifacts": ["docs/**/report.json", "docs/*/report.json"],
             "validation": [{"run": "true"}]
         }));
         let gate = gate(&fixture, Rc::new(NoSandbox), None);
@@ -718,10 +748,16 @@ async fn test_recursive_required_artifact_does_not_follow_directory_symlinks() {
         assert!(results.is_empty());
         assert_eq!(
             missing,
-            vec![Violation {
-                path: "docs/**/report.json".to_string(),
-                rule: "required file is missing".to_string(),
-            }]
+            vec![
+                Violation {
+                    path: "docs/**/report.json".to_string(),
+                    rule: "required file is missing".to_string(),
+                },
+                Violation {
+                    path: "docs/*/report.json".to_string(),
+                    rule: "required file is missing".to_string(),
+                },
+            ]
         );
         assert!(!fixture.spaces.tree("j", "check-symlink").exists());
     })
@@ -768,6 +804,45 @@ async fn test_must_match_dollar_matches_before_the_final_newline() {
         .expect("run check");
     assert!(!second.passed);
     assert_eq!(calls.get(), 2);
+}
+
+#[tokio::test]
+async fn test_must_match_does_not_accept_a_lookahead_violation_after_a_final_newline() {
+    let tmp = tempfile::tempdir().expect("temporary folder");
+    let work = tmp.path().join("work");
+    fs::create_dir(&work).expect("work folder");
+    let spaces = Rc::new(Workspaces::new(tmp.path().join("trees")));
+    let calls = Rc::new(Cell::new(0));
+    let supply = Rc::new(ScriptedSupply {
+        responses: RefCell::new(vec![completed(0, "PASS\n", &[])]),
+        calls: Rc::clone(&calls),
+    });
+    let gate = Gate::new(
+        spaces,
+        tmp.path().join("artifacts"),
+        Rc::new(tokio::sync::Semaphore::new(1)),
+        Limits::default(),
+        supply,
+        None,
+    );
+    let command: ValidationCommand = parse(json!({
+        "run": "check",
+        "timeout": 30,
+        "must_match": "^PASS(?!\\s)"
+    }))
+    .expect("valid command");
+
+    let result = gate
+        .run(&job(), &work, &command, CancellationToken::new())
+        .await
+        .expect("run check");
+    assert!(!result.passed, "{result:?}");
+    assert_eq!(result.exit_code, 0);
+    assert_eq!(
+        result.output_tail,
+        "PASS\n\n[the output does not contain the required evidence: ^PASS(?!\\s)]"
+    );
+    assert_eq!(calls.get(), 1);
 }
 
 #[tokio::test]
