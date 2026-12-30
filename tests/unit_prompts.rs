@@ -293,8 +293,12 @@ fn test_half_a_key_never_stays() {
 
 #[test]
 fn test_bytes_that_are_no_text() {
+    // Python turns the lone surrogate from surrogateescape into '?'; Rust strings
+    // cannot hold it, and compat::decode_surrogate stands in with U+FFFD.
     let odd = compat::decode_surrogate(b"caf\xe9");
-    assert_eq!(shorten(&odd, 100), "caf?");
+    assert_eq!(shorten(&odd, 100), "caf\u{fffd}");
+    // A genuine U+FFFD is text and is not changed.
+    assert_eq!(shorten("replacement: \u{fffd}", 100), "replacement: \u{fffd}");
 }
 
 #[test]
@@ -309,7 +313,7 @@ fn test_a_change_with_odd_bytes_and_a_key_can_be_shown() {
         )),
         Some(5000),
     );
-    assert!(text.contains("+caf? [key removed]\n"));
+    assert!(text.contains("+caf\u{fffd} [key removed]\n"));
 }
 
 #[test]

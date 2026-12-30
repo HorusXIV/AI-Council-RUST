@@ -43,16 +43,11 @@ pub const RULES: &str = r#"Rules:
 
 /// Without keys, and without the bytes in a change that are no text.
 ///
-/// Python turns lone surrogates (from `surrogateescape`) into `?` with
-/// `encode(errors="replace")`. Rust strings cannot hold them; `compat::decode_surrogate`
-/// stands them in as U+FFFD, which this turns the same way.
+/// Python's `redact(text).encode(errors="replace").decode()` only changes lone
+/// surrogates from `surrogateescape`, which a Rust `str` cannot hold. Genuine
+/// U+FFFD is text and stays as it is, so redacting is all that is left to do.
 fn clean(text: &str) -> String {
-    let redacted = redact(text);
-    if redacted.contains('\u{fffd}') {
-        redacted.replace('\u{fffd}', "?")
-    } else {
-        redacted
-    }
+    redact(text)
 }
 
 fn decode_ignore(bytes: &[u8]) -> String {
