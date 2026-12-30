@@ -2,8 +2,10 @@ mod common;
 
 use std::collections::BTreeMap;
 use std::env;
+use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::future::Future;
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -354,6 +356,81 @@ async fn test_a_git_repository_inside_a_folder_gives_only_its_followed_files() {
         assert_eq!(
             copied(&tmp.path().join("into/outer")),
             files(&[("a.txt", "a"), ("inner/kept.txt", "kept")])
+        );
+    })
+    .await;
+}
+
+
+#[tokio::test]
+async fn test_a_non_utf8_file_in_a_repository_is_reported_as_unprintable() {
+    local(async {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = repo(tmp.path());
+        fs::write(repo.join("a.txt"), "a").unwrap();
+        let name = OsString::from_vec(b"caf\xe9.txt".to_vec());
+        fs::write(repo.join(&name), "x").unwrap();
+        sh(&repo, &["add", "-A"]);
+
+        let taken = take(
+            &[repo],
+            &tmp.path().join("into"),
+            &tmp.path().join("state"),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            taken,
+            vec![expected_taken(
+                "repo",
+                1,
+                &[("'caf\\udce9.txt'", "unprintable name")]
+            )]
+        );
+        assert_eq!(
+            copied(&tmp.path().join("into/repo")),
+            files(&[("a.txt", "a")])
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_a_non_utf8_file_and_folder_without_git_are_reported_as_unprintable() {
+    local(async {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("folder");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("a.txt"), "a").unwrap();
+        let bad_file = OsString::from_vec(b"caf\xe9.txt".to_vec());
+        fs::write(folder.join(&bad_file), "x").unwrap();
+        let bad_folder = folder.join(OsString::from_vec(b"dir\xe9".to_vec()));
+        fs::create_dir(&bad_folder).unwrap();
+        fs::write(bad_folder.join("inside.txt"), "in").unwrap();
+
+        let taken = take(
+            &[folder],
+            &tmp.path().join("into"),
+            &tmp.path().join("state"),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            taken,
+            vec![expected_taken(
+                "folder",
+                1,
+                &[
+                    ("'caf\\udce9.txt'", "unprintable name"),
+                    ("'dir\\udce9/inside.txt'", "unprintable name"),
+                ]
+            )]
+        );
+        assert_eq!(
+            copied(&tmp.path().join("into/folder")),
+            files(&[("a.txt", "a")])
         );
     })
     .await;

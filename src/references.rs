@@ -8,10 +8,12 @@
 //! files.
 
 use std::collections::{BTreeMap, HashSet};
+use std::ffi::OsString;
 use std::fmt;
 use std::fs;
 use std::future::Future;
 use std::io::{self, Read};
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -24,7 +26,7 @@ use crate::security::protected::{CACHES, MAX_FILE_SIZE, SECRET_FILES, has_key, m
 pub use crate::security::reading::MAX_LISTED;
 use crate::security::reading::{Reader, open_inside};
 use crate::security::tools::check_tools;
-use crate::workspace::{GitError, git};
+use crate::workspace::{GitError, git, git_raw_command};
 
 pub const INSIDE: &str = "/references";
 pub const MAX_FILES: usize = 20_000;
@@ -198,10 +200,13 @@ pub async fn take_with_limits<F: AsRef<Path>>(
             name = format!("{base}-{n}");
         }
         let mut taken = Taken::new(name.clone());
-        let names: Vec<String> = _files(folder, true, max_files)
+        let names: Vec<Vec<u8>> = _files(folder, true, max_files)
             .await?
             .into_iter()
-            .filter(|inner| !folder.join(inner).starts_with(&state_real))
+            .filter(|inner| {
+                let path = folder.join(OsString::from_vec(inner.clone()));
+                !path.starts_with(&state_real)
+            })
             .collect();
         _copy(folder, &names, &into.join(&name), &mut taken, max_bytes)?;
         if taken.files == 0 {
@@ -226,37 +231,43 @@ fn _files<'a>(
     folder: &'a Path,
     outermost: bool,
     max_files: usize,
-) -> Pin<Box<dyn Future<Output = Result<Vec<String>, ReferenceError>> + 'a>> {
+) -> Pin<Box<dyn Future<Output = Result<Vec<Vec<u8>>, ReferenceError>> + 'a>> {
     Box::pin(async move {
         let names = match _known_to_git(folder, outermost).await? {
             Some(names) => names,
             None => {
                 let mut entries = Vec::new();
                 for entry in fs::read_dir(folder)? {
-                    let entry = entry?;
-                    entries.push(entry.file_name().to_string_lossy().into_owned());
+                    entries.push(entry?.file_name().into_vec());
                 }
                 entries.sort();
                 entries
                     .into_iter()
                     .filter(|name| {
-                        let as_folder = format!("{name}/x");
-                        matches(name.as_str(), CACHES.iter()).is_none()
+                        let lossy = String::from_utf8_lossy(name);
+                        let as_folder = format!("{lossy}/x");
+                        matches(lossy.as_ref(), CACHES.iter()).is_none()
                             && matches(as_folder.as_str(), CACHES.iter()).is_none()
                     })
                     .collect()
             }
         };
-        let mut found: Vec<String> = Vec::new();
+        let mut found: Vec<Vec<u8>> = Vec::new();
         for raw_name in names {
-            let name = raw_name.trim_end_matches('/');
-            let inner = folder.join(name);
+            let mut name = raw_name.as_slice();
+            while name.last() == Some(&b'/') {
+                name = &name[..name.len() - 1];
+            }
+            let inner = folder.join(OsString::from_vec(name.to_vec()));
             if inner.is_dir() && !is_symlink(&inner) {
                 for child in _files(&inner, false, max_files).await? {
-                    found.push(format!("{name}/{child}"));
+                    let mut combined = name.to_vec();
+                    combined.push(b'/');
+                    combined.extend_from_slice(&child);
+                    found.push(combined);
                 }
             } else {
-                found.push(name.to_string());
+                found.push(name.to_vec());
             }
             if found.len() > max_files {
                 return Err(ReferenceRefused(format!(
@@ -275,7 +286,7 @@ fn _files<'a>(
 async fn _known_to_git(
     folder: &Path,
     outermost: bool,
-) -> Result<Option<Vec<String>>, ReferenceError> {
+) -> Result<Option<Vec<Vec<u8>>>, ReferenceError> {
     let own = folder.join(".git").exists();
     if !own {
         let inside = if outermost {
@@ -301,7 +312,7 @@ async fn _known_to_git(
     let wrap = |error: GitError| {
         ReferenceError::from(ReferenceRefused(format!("{}: {error}", folder.display())))
     };
-    let mut said = git(
+    let mut said = git_raw_command(
         &["ls-files", "-z", "--cached", "--deduplicate"],
         folder,
         None,
@@ -324,7 +335,7 @@ async fn _known_to_git(
         }
     }
     if said.is_empty() {
-        said = git(
+        said = git_raw_command(
             &["ls-files", "-z", "--others", "--exclude-standard"],
             folder,
             None,
@@ -334,57 +345,137 @@ async fn _known_to_git(
         .map_err(wrap)?;
     }
     Ok(Some(
-        said.split('\0')
+        said.split(|byte| *byte == 0)
             .filter(|name| !name.is_empty())
-            .map(str::to_string)
+            .map(<[u8]>::to_vec)
             .collect(),
     ))
 }
 
+fn path_printable(bytes: &[u8]) -> bool {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text.chars().all(compat::is_printable),
+        Err(_) => false,
+    }
+}
+
+enum ReprChar {
+    Valid(char),
+    Surrogate(u8),
+}
+
+fn repr_chars(bytes: &[u8]) -> Vec<ReprChar> {
+    let mut out = Vec::new();
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        match std::str::from_utf8(rest) {
+            Ok(text) => {
+                out.extend(text.chars().map(ReprChar::Valid));
+                break;
+            }
+            Err(error) => {
+                let valid = error.valid_up_to();
+                let prefix = std::str::from_utf8(&rest[..valid]).expect("valid prefix");
+                out.extend(prefix.chars().map(ReprChar::Valid));
+                out.push(ReprChar::Surrogate(rest[valid]));
+                rest = &rest[valid + 1..];
+            }
+        }
+    }
+    out
+}
+
+/// Python's `repr` of a path decoded with `surrogateescape`.
+fn python_path_repr(bytes: &[u8]) -> String {
+    let chars = repr_chars(bytes);
+    let has_single = chars
+        .iter()
+        .any(|item| matches!(item, ReprChar::Valid('\'')));
+    let has_double = chars
+        .iter()
+        .any(|item| matches!(item, ReprChar::Valid('"')));
+    let quote = if has_single && !has_double { '"' } else { '\'' };
+    let mut out = String::new();
+    out.push(quote);
+    for item in chars {
+        match item {
+            ReprChar::Surrogate(byte) => {
+                out.push_str(&format!("\\u{:04x}", 0xdc00 + byte as u32));
+            }
+            ReprChar::Valid(ch) => match ch {
+                '\\' => out.push_str("\\\\"),
+                c if c == quote => {
+                    out.push('\\');
+                    out.push(c);
+                }
+                '\t' => out.push_str("\\t"),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                c if compat::is_printable(c) => out.push(c),
+                c => {
+                    let code = c as u32;
+                    if code <= 0xff {
+                        out.push_str(&format!("\\x{code:02x}"));
+                    } else if code <= 0xffff {
+                        out.push_str(&format!("\\u{code:04x}"));
+                    } else {
+                        out.push_str(&format!("\\U{code:08x}"));
+                    }
+                }
+            },
+        }
+    }
+    out.push(quote);
+    out
+}
+
 fn _copy(
     folder: &Path,
-    names: &[String],
+    names: &[Vec<u8>],
     into: &Path,
     taken: &mut Taken,
     max_bytes: usize,
 ) -> Result<(), ReferenceError> {
     let mut size = 0usize;
-    for name in names {
-        if !name.chars().all(compat::is_printable) {
+    for raw_name in names {
+        if !path_printable(raw_name) {
             taken
                 .left_out
-                .insert(compat::repr_str(name), "unprintable name".to_string());
-        } else if matches(name.as_str(), SECRET_FILES.iter().copied()).is_some()
+                .insert(python_path_repr(raw_name), "unprintable name".to_string());
+            continue;
+        }
+        let name = String::from_utf8(raw_name.clone()).expect("printable path is UTF-8");
+        if matches(name.as_str(), SECRET_FILES.iter().copied()).is_some()
             && !_EXAMPLES.iter().any(|example| name.ends_with(example))
         {
             taken
                 .left_out
-                .insert(name.clone(), "can contain secrets".to_string());
-        } else {
-            let (data, mode, why) = _read(folder, name);
-            if !why.is_empty() {
-                taken.left_out.insert(name.clone(), why);
-            }
-            let Some(data) = data else {
-                continue;
-            };
-            size += data.len();
-            if size > max_bytes {
-                return Err(ReferenceRefused(format!(
-                    "{} has more than {} MB; name a more specific folder",
-                    folder.display(),
-                    max_bytes / 1_000_000
-                ))
-                .into());
-            }
-            let target = into.join(name);
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            fs::write(&target, &data)?;
-            fs::set_permissions(&target, fs::Permissions::from_mode(mode))?;
-            taken.files += 1;
+                .insert(name, "can contain secrets".to_string());
+            continue;
         }
+        let (data, mode, why) = _read(folder, &name);
+        if !why.is_empty() {
+            taken.left_out.insert(name.clone(), why);
+        }
+        let Some(data) = data else {
+            continue;
+        };
+        size += data.len();
+        if size > max_bytes {
+            return Err(ReferenceRefused(format!(
+                "{} has more than {} MB; name a more specific folder",
+                folder.display(),
+                max_bytes / 1_000_000
+            ))
+            .into());
+        }
+        let target = into.join(&name);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&target, &data)?;
+        fs::set_permissions(&target, fs::Permissions::from_mode(mode))?;
+        taken.files += 1;
     }
     Ok(())
 }
