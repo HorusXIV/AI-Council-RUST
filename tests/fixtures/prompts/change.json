@@ -1,0 +1,12 @@
+{
+  "input": {
+    "shown": {
+      "text": "diff --git a/src/cache.py b/src/cache.py\n--- a/src/cache.py\n+++ b/src/cache.py\n@@ -0,0 +1,2 @@\n+entries = {}\n+limit = 10\ndiff --git a/tests/test_cache.py b/tests/test_cache.py\n--- a/tests/test_cache.py\n+++ b/tests/test_cache.py\n@@ -0,0 +1 @@\n+def test_cache(): pass\n",
+      "missing": {
+        "assets/logo.png": "binary file"
+      }
+    },
+    "limit": 10000
+  },
+  "output": "```diff\ndiff --git a/src/cache.py b/src/cache.py\n--- a/src/cache.py\n+++ b/src/cache.py\n@@ -0,0 +1,2 @@\n+entries = {}\n+limit = 10\ndiff --git a/tests/test_cache.py b/tests/test_cache.py\n--- a/tests/test_cache.py\n+++ b/tests/test_cache.py\n@@ -0,0 +1 @@\n+def test_cache(): pass\n```\n\nNOT SHOWN, but also changed:\n- assets/logo.png (binary file)"
+}
