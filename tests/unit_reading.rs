@@ -1,11 +1,10 @@
 mod common;
 
 use std::fs;
-use std::io::Read;
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 
-use ai_council::security::reading::{MAX_AT_ONCE, MAX_FILE, Reader, open_inside_with};
+use ai_council::security::reading::{MAX_AT_ONCE, MAX_FILE, Reader};
 use tempfile::TempDir;
 
 use common::base::{KEY, PRIVATE};
@@ -168,24 +167,22 @@ fn test_a_link_that_appears_while_reading_leads_nowhere() {
             } else {
                 base.join("a.py")
             };
+            let mut swapped = false;
             let mut hook = |opened: &str, after: bool| {
-                if opened == part && (after != before) {
+                if opened == part && after != before && !swapped {
+                    swapped = true;
                     fs::rename(&target, base.join("moved")).unwrap();
                     symlink(&link_to, &target).unwrap();
                 }
             };
-            let result = open_inside_with(&root, "src/a.py", &mut hook);
+            let mut reader = Reader::new(&root, 1000, "");
+            let text = reader.quote_with_hook(["src/a.py"], &mut hook);
             if before {
-                assert!(result.is_err());
-                let text = Reader::new(&root, 1000, "").quote(["src/a.py"]);
                 assert!(text.contains("there is no such file"), "{text}");
-                assert!(!text.contains("outside"));
             } else {
-                let mut text = String::new();
-                result.unwrap().read_to_string(&mut text).unwrap();
-                assert!(text.contains("x = 1"));
-                assert!(!text.contains("outside"));
+                assert!(text.contains("x = 1"), "{text}");
             }
+            assert!(!text.contains("outside"), "{text}");
         }
     }
 }

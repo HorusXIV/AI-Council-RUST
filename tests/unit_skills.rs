@@ -1,9 +1,9 @@
 mod common;
 
-use std::collections::HashSet;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use ai_council::skills::{SkillReader, catalog, discover, is_skill_path};
 
@@ -191,50 +191,48 @@ fn test_skill_reader_respects_budget() {
 
 #[test]
 fn test_bundled_skill_scripts_make_no_network_or_subprocess_calls() {
-    let network: HashSet<&str> = [
-        "aiohttp",
-        "ftplib",
-        "http",
-        "httpx",
-        "requests",
-        "smtplib",
-        "socket",
-        "ssl",
-        "subprocess",
-        "urllib",
-        "websockets",
-    ]
-    .into_iter()
-    .collect();
     let mut scripts = Vec::new();
     py_files(&root().join("skills"), &mut scripts);
     scripts.sort();
-    for script in scripts {
-        let text = fs::read_to_string(&script).unwrap();
-        for line in text.lines() {
-            let trimmed = line.trim_start();
-            if trimmed.starts_with('#') {
-                continue;
-            }
-            let check = |module: &str| {
-                let top = module.split('.').next().unwrap_or("");
-                assert!(
-                    !network.contains(top),
-                    "{} imports {module}",
-                    script.display()
-                );
-            };
-            if let Some(rest) = trimmed.strip_prefix("import ") {
-                for item in rest.split(',') {
-                    if let Some(name) = item.split_whitespace().next() {
-                        check(name);
-                    }
-                }
-            } else if let Some(rest) = trimmed.strip_prefix("from ") {
-                if let Some(name) = rest.split_whitespace().next() {
-                    check(name);
-                }
-            }
+    let script = r#"
+import ast
+import sys
+
+network = {
+    "aiohttp", "ftplib", "http", "httpx", "requests", "smtplib",
+    "socket", "ssl", "subprocess", "urllib", "websockets",
+}
+for path in sys.argv[1:]:
+    with open(path, encoding="utf-8") as file:
+        tree = ast.parse(file.read(), filename=path)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names = [alias.name.split(".")[0] for alias in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            names = [node.module.split(".")[0]]
+        else:
+            continue
+        bad = sorted(network & set(names))
+        if bad:
+            print(f"{path} imports {bad}", file=sys.stderr)
+            sys.exit(1)
+"#;
+    let output = match Command::new("python3")
+        .arg("-c")
+        .arg(script)
+        .args(&scripts)
+        .output()
+    {
+        Ok(output) => output,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            println!("skipped: python3 is not installed");
+            return;
         }
-    }
+        Err(error) => panic!("run python3: {error}"),
+    };
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }

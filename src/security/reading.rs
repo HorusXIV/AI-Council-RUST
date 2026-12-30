@@ -5,11 +5,11 @@
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, Read};
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::path::{Component, Path, PathBuf};
 
-use nix::fcntl::{AT_FDCWD, OFlag, openat};
-use nix::sys::stat::{Mode, SFlag, fstat};
+use nix::fcntl::{AT_FDCWD, AtFlags, OFlag, openat};
+use nix::sys::stat::{Mode, SFlag, fstat, fstatat};
 
 use crate::compat;
 use crate::security::protected::{SECRET_FILES, has_key, matches};
@@ -67,7 +67,9 @@ impl Reader {
     /// All files that may be shown.
     pub fn names(&self) -> Vec<String> {
         let mut found = Vec::new();
-        walk_names(&self.root, "", &mut found);
+        if let Ok(root) = open_root_dir(&self.root) {
+            walk_names(root.as_fd(), "", &mut found);
+        }
         found
             .into_iter()
             .filter(|name| {
@@ -107,6 +109,17 @@ impl Reader {
         S: AsRef<str>,
         I: IntoIterator<Item = S>,
     {
+        self.quote_with_hook(paths, &mut |_, _| {})
+    }
+
+    /// Same as [`Reader::quote`], with a hook around every folder step. Meant for tests that swap a part while it is read.
+    #[doc(hidden)]
+    pub fn quote_with_hook<S, I, F>(&mut self, paths: I, hook: &mut F) -> String
+    where
+        S: AsRef<str>,
+        I: IntoIterator<Item = S>,
+        F: FnMut(&str, bool),
+    {
         let mut seen = HashSet::new();
         let mut new = Vec::new();
         for path in paths {
@@ -121,7 +134,10 @@ impl Reader {
         for name in &now {
             self.quoted.insert(name.clone());
         }
-        let mut parts: Vec<String> = now.iter().map(|name| self.one(name)).collect();
+        let mut parts: Vec<String> = Vec::new();
+        for name in &now {
+            parts.push(self.one(name, hook));
+        }
         if !later.is_empty() {
             parts.push(format!(
                 "[{} more were asked for; only {} at a time]",
@@ -132,9 +148,12 @@ impl Reader {
         parts.join("\n\n")
     }
 
-    fn one(&mut self, name: &str) -> String {
+    fn one<F>(&mut self, name: &str, hook: &mut F) -> String
+    where
+        F: FnMut(&str, bool),
+    {
         let label = format!("{}{}", self.prefix, name);
-        let (text, problem) = self.read(name);
+        let (text, problem) = self.read(name, hook);
         if !problem.is_empty() {
             return format!("File {}: [{}]", compat::repr_str(&label), problem);
         }
@@ -152,7 +171,10 @@ impl Reader {
         format!("File {label}:\n{fence}\n{shown}{cut}\n{fence}")
     }
 
-    fn read(&self, name: &str) -> (String, String) {
+    fn read<F>(&self, name: &str, hook: &mut F) -> (String, String)
+    where
+        F: FnMut(&str, bool),
+    {
         if self.left == 0 {
             return (
                 String::new(),
@@ -165,7 +187,7 @@ impl Reader {
                 "not shown, it can contain secrets".to_string(),
             );
         }
-        let file = match open_inside(&self.root, name) {
+        let file = match open_inside_with(&self.root, name, hook) {
             Ok(file) => file,
             Err(_) => return (String::new(), "there is no such file".to_string()),
         };
@@ -228,28 +250,18 @@ fn resolve_path(path: &Path) -> PathBuf {
     }
 }
 
-fn walk_names(base: &Path, relative: &str, found: &mut Vec<String>) {
-    let folder = if relative.is_empty() {
-        base.to_path_buf()
-    } else {
-        base.join(relative)
-    };
-    let entries = match fs::read_dir(&folder) {
+fn walk_names(fd: BorrowedFd, relative: &str, found: &mut Vec<String>) {
+    let entries = match read_entries(fd) {
         Ok(entries) => entries,
         Err(_) => return,
     };
     let mut dirs: Vec<String> = Vec::new();
     let mut files: Vec<String> = Vec::new();
-    for entry in entries.flatten() {
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
-        let path = entry.path();
-        let is_dir = fs::metadata(&path).map(|meta| meta.is_dir()).unwrap_or(false);
-        if is_dir {
-            dirs.push(name);
+    for entry in entries {
+        if entry.is_dir {
+            dirs.push(entry.name);
         } else {
-            files.push(name);
+            files.push(entry.name);
         }
     }
     dirs.retain(|name| name != ".git");
@@ -267,19 +279,87 @@ fn walk_names(base: &Path, relative: &str, found: &mut Vec<String>) {
         found.push(name);
     }
     for dir in dirs {
-        let child = if relative.is_empty() {
-            dir.clone()
+        let Ok(child) = open_child_dir(fd, &dir) else {
+            continue;
+        };
+        let child_relative = if relative.is_empty() {
+            dir
         } else {
             format!("{relative}/{dir}")
         };
-        let path = base.join(&child);
-        let is_link = fs::symlink_metadata(&path)
-            .map(|meta| meta.file_type().is_symlink())
-            .unwrap_or(true);
-        if !is_link {
-            walk_names(base, &child, found);
-        }
+        walk_names(child.as_fd(), &child_relative, found);
     }
+}
+
+pub(crate) struct DirEntry {
+    pub name: String,
+    pub is_dir: bool,
+}
+
+fn is_dir_mode(mode: u32) -> bool {
+    SFlag::from_bits_truncate(mode as _).contains(SFlag::S_IFDIR)
+}
+
+fn is_reg_mode(mode: u32) -> bool {
+    SFlag::from_bits_truncate(mode as _).contains(SFlag::S_IFREG)
+}
+
+fn dir_flags() -> OFlag {
+    OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK | OFlag::O_DIRECTORY
+}
+
+fn file_flags() -> OFlag {
+    OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK
+}
+
+pub(crate) fn open_root_dir(path: &Path) -> io::Result<OwnedFd> {
+    openat(AT_FDCWD, path, dir_flags(), Mode::empty()).map_err(errno_io)
+}
+
+pub(crate) fn open_child_dir(parent: BorrowedFd, name: &str) -> io::Result<OwnedFd> {
+    let before = fstatat(parent, name, AtFlags::AT_SYMLINK_NOFOLLOW).map_err(errno_io)?;
+    if !is_dir_mode(before.st_mode) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a folder"));
+    }
+    let child: OwnedFd = openat(parent, name, dir_flags(), Mode::empty()).map_err(errno_io)?;
+    let after = fstat(child.as_fd()).map_err(errno_io)?;
+    if before.st_dev != after.st_dev || before.st_ino != after.st_ino {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "folder changed while walking",
+        ));
+    }
+    Ok(child)
+}
+
+pub(crate) fn read_entries(fd: BorrowedFd) -> io::Result<Vec<DirEntry>> {
+    let raw = fd.as_raw_fd();
+    let path = format!("/proc/self/fd/{raw}");
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(&path)? {
+        let entry = entry?;
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let is_dir = match fstatat(fd, name.as_str(), AtFlags::empty()) {
+            Ok(stat) => is_dir_mode(stat.st_mode),
+            Err(_) => false,
+        };
+        entries.push(DirEntry { name, is_dir });
+    }
+    Ok(entries)
+}
+
+pub(crate) fn open_regular_in(parent: BorrowedFd, name: &str) -> io::Result<File> {
+    let fd = openat(parent, name, file_flags(), Mode::empty()).map_err(errno_io)?;
+    let stat = fstat(fd.as_fd()).map_err(errno_io)?;
+    if !is_reg_mode(stat.st_mode) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "no ordinary file",
+        ));
+    }
+    Ok(File::from(fd))
 }
 
 fn plain(name: &str) -> String {
@@ -345,10 +425,7 @@ where
             "not a path inside of the project",
         ));
     }
-    let flags = OFlag::O_RDONLY
-        | OFlag::O_NOFOLLOW
-        | OFlag::O_CLOEXEC
-        | OFlag::O_NONBLOCK;
+    let flags = file_flags();
     let mut at: OwnedFd = openat(AT_FDCWD, root, flags | OFlag::O_DIRECTORY, Mode::empty())
         .map_err(errno_io)?;
     for (index, part) in parts.iter().enumerate() {
@@ -370,7 +447,7 @@ where
         at = inner;
     }
     let stat = fstat(at.as_fd()).map_err(errno_io)?;
-    if !SFlag::from_bits_truncate(stat.st_mode as _).contains(SFlag::S_IFREG) {
+    if !is_reg_mode(stat.st_mode) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "no ordinary file",

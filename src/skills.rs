@@ -4,10 +4,14 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::Read;
+use std::os::fd::{AsFd, BorrowedFd};
 use std::path::{Path, PathBuf};
 
 use crate::compat;
-use crate::security::reading::Reader;
+use crate::security::reading::{
+    Reader, open_child_dir, open_regular_in, open_root_dir, read_entries,
+};
 
 /// Read-only mount point inside OpenCode sandboxes.
 pub const INSIDE: &str = "/etc/opencode/skills";
@@ -97,53 +101,42 @@ pub fn frontmatter(text: &str) -> HashMap<String, String> {
 /// All valid bundled skills in `folder`, sorted by id. Missing folders yield nothing; symlinks are ignored.
 pub fn discover<R: AsRef<Path>>(folder: R) -> Vec<Skill> {
     let folder = folder.as_ref();
-    if !folder.is_dir() {
+    let Ok(root_path) = fs::canonicalize(folder) else {
         return Vec::new();
-    }
-    let entries = fs::read_dir(folder).expect("read skills folder");
-    let mut paths: Vec<(String, PathBuf)> = Vec::new();
-    for entry in entries.flatten() {
-        let Ok(name) = entry.file_name().into_string() else {
+    };
+    let Ok(root) = open_root_dir(&root_path) else {
+        return Vec::new();
+    };
+    let entries = match read_entries(root.as_fd()) {
+        Ok(entries) => entries,
+        Err(_) => return Vec::new(),
+    };
+    let mut ids: Vec<String> = entries
+        .into_iter()
+        .filter(|entry| entry.is_dir && !entry.name.starts_with('.'))
+        .map(|entry| entry.name)
+        .collect();
+    ids.sort();
+    let mut found = Vec::new();
+    for id in ids {
+        let Ok(skill_dir) = open_child_dir(root.as_fd(), &id) else {
             continue;
         };
-        paths.push((name, entry.path()));
-    }
-    paths.sort_by(|left, right| left.0.cmp(&right.0));
-    let mut found = Vec::new();
-    for (id, path) in paths {
-        if id.starts_with('.') {
+        let Ok(mut file) = open_regular_in(skill_dir.as_fd(), "SKILL.md") else {
             continue;
-        }
-        let is_link = fs::symlink_metadata(&path)
-            .map(|meta| meta.file_type().is_symlink())
-            .unwrap_or(false);
-        let is_dir = fs::metadata(&path)
-            .map(|meta| meta.is_dir())
-            .unwrap_or(false);
-        if is_link || !is_dir {
-            continue;
-        }
-        let skill_file = path.join("SKILL.md");
-        let skill_is_link = fs::symlink_metadata(&skill_file)
-            .map(|meta| meta.file_type().is_symlink())
-            .unwrap_or(false);
-        let skill_is_file = fs::metadata(&skill_file)
-            .map(|meta| meta.is_file())
-            .unwrap_or(false);
-        if skill_is_link || !skill_is_file {
-            continue;
-        }
-        let data = fs::read(&skill_file).expect("read SKILL.md");
+        };
+        let mut data = Vec::new();
+        file.read_to_end(&mut data).expect("read SKILL.md");
         let text = String::from_utf8_lossy(&data);
         let fm = frontmatter(&text);
         let name = normalize(fm.get("name").map(String::as_str).unwrap_or(""));
         let name = if name.is_empty() { id.clone() } else { name };
         let description = normalize(fm.get("description").map(String::as_str).unwrap_or(""));
         found.push(Skill {
-            id,
+            id: id.clone(),
             name,
             description,
-            path,
+            path: folder.join(&id),
         });
     }
     found
@@ -180,32 +173,24 @@ pub fn is_skill_path(path: &str) -> bool {
 
 fn supporting_files(skill: &Skill) -> Vec<String> {
     let mut files = Vec::new();
-    walk_supporting(&skill.path, &skill.id, "", &mut files);
+    if let Ok(root) = open_root_dir(&skill.path) {
+        walk_supporting(root.as_fd(), &skill.id, "", &mut files);
+    }
     files
 }
 
-fn walk_supporting(base: &Path, id: &str, relative: &str, files: &mut Vec<String>) {
-    let folder = if relative.is_empty() {
-        base.to_path_buf()
-    } else {
-        base.join(relative)
-    };
-    let entries = match fs::read_dir(&folder) {
+fn walk_supporting(fd: BorrowedFd, id: &str, relative: &str, files: &mut Vec<String>) {
+    let entries = match read_entries(fd) {
         Ok(entries) => entries,
         Err(_) => return,
     };
     let mut dirs: Vec<String> = Vec::new();
     let mut names: Vec<String> = Vec::new();
-    for entry in entries.flatten() {
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
-        let path = entry.path();
-        let is_dir = fs::metadata(&path).map(|meta| meta.is_dir()).unwrap_or(false);
-        if is_dir {
-            dirs.push(name);
+    for entry in entries {
+        if entry.is_dir {
+            dirs.push(entry.name);
         } else {
-            names.push(name);
+            names.push(entry.name);
         }
     }
     dirs.retain(|name| !name.starts_with('.'));
@@ -226,18 +211,15 @@ fn walk_supporting(base: &Path, id: &str, relative: &str, files: &mut Vec<String
         files.push(format!("{PREFIX}{id}/{rel}"));
     }
     for dir in dirs {
-        let child = if relative.is_empty() {
-            dir.clone()
+        let Ok(child) = open_child_dir(fd, &dir) else {
+            continue;
+        };
+        let child_relative = if relative.is_empty() {
+            dir
         } else {
             format!("{relative}/{dir}")
         };
-        let path = base.join(&child);
-        let is_link = fs::symlink_metadata(&path)
-            .map(|meta| meta.file_type().is_symlink())
-            .unwrap_or(true);
-        if !is_link {
-            walk_supporting(base, id, &child, files);
-        }
+        walk_supporting(child.as_fd(), id, &child_relative, files);
     }
 }
 
