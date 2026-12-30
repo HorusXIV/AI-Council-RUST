@@ -949,6 +949,11 @@ async fn test_glob_evidence_matches_python() {
         fs::write(source.join("docs").join("report.md"), "r").expect("write docs report");
         fs::write(source.join(".hidden.md"), "h").expect("write hidden markdown");
         fs::write(source.join("[unclosed"), "bracket").expect("write bracket file");
+        fs::create_dir_all(source.join("reports")).expect("reports folder");
+        std::os::unix::fs::symlink("missing.json", source.join("reports").join("latest.json"))
+            .expect("symlink reports/latest.json");
+        fs::write(source.join("reports").join("result.json"), "{}")
+            .expect("write reports result");
         fs::create_dir_all(source.join("only").join("docs")).expect("only/docs folder");
         std::os::unix::fs::symlink(&outside, source.join("only").join("docs").join("link"))
             .expect("symlink only/docs/link");
@@ -989,7 +994,7 @@ async fn test_glob_evidence_matches_python() {
         let head = fixture.spaces.head("j", None).await.expect("head");
         // Inputs and expected answers recorded from Python 3.14 Path.glob on this fixture,
         // except that links outside the checkout are refused as evidence.
-        let cases: [(&str, bool); 16] = [
+        let cases: [(&str, bool); 17] = [
             ("./a", true),
             ("a//b", true),
             ("**/x", true),
@@ -1006,6 +1011,7 @@ async fn test_glob_evidence_matches_python() {
             ("a/", true),
             ("x/", false),
             ("**/report.json", true),
+            ("reports/*.json", true),
         ];
         let required: Vec<&str> = cases.iter().map(|(pattern, _)| *pattern).collect();
         let task = task(json!({"required_artifacts": required}));

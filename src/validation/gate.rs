@@ -779,7 +779,10 @@ fn glob_matches(root: &Path, base: &Path, parts: &[GlobPart]) -> bool {
                     continue;
                 }
                 if rest.is_empty() {
-                    return inside(root, &entry.path());
+                    if inside(root, &entry.path()) {
+                        return true;
+                    }
+                    continue;
                 }
                 if entry.path().is_dir() && glob_matches(root, &entry.path(), rest) {
                     return true;
