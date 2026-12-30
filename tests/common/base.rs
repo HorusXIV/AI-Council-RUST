@@ -6,6 +6,11 @@ use std::process::{Command, Output};
 
 use tempfile::TempDir;
 
+use ai_council::config::{OrderedMap, ProviderConfig, Settings, load};
+use ai_council::models::{AgentDef, Role, parse};
+use ai_council::security::policy::Reach;
+use serde_json::json;
+
 /// The slice an office stops when it starts; keeps leftover scopes of one test run apart.
 pub fn slice() -> String {
     format!("aictest{}.slice", std::process::id())
@@ -142,8 +147,116 @@ pub fn temp_repo(files: &[(&str, &str)]) -> TempDir {
     folder
 }
 
+pub fn reach(provider: &str) -> Reach {
+    match provider {
+        "fhnw" => Reach::Fhnw,
+        "claude" | "codex" => Reach::External,
+        other => panic!("no test reach for provider {other}"),
+    }
+}
+
+/// An agent as tests/conftest.py's `agent` makes it, at the unlimited provider `fhnw`.
+pub fn agent(id: &str, role: Role) -> AgentDef {
+    agent_for(id, role, "fhnw")
+}
+
+pub fn agent_for(id: &str, role: Role, provider: &str) -> AgentDef {
+    parse(json!({
+        "id": id,
+        "role": role.as_str(),
+        "provider": provider,
+        "model": "m",
+        "responsibilities": "x"
+    }))
+    .expect("valid test agent")
+}
+
+/// The agents of tests/conftest.py, in their order.
+pub fn agents() -> OrderedMap<AgentDef> {
+    let found = [
+        ("ada", Role::JuniorDeveloper, "fhnw", true),
+        ("ben", Role::JuniorDeveloper, "fhnw", true),
+        ("grace", Role::JuniorTester, "fhnw", true),
+        ("linus", Role::JuniorDebugger, "fhnw", true),
+        ("iris", Role::JuniorReviewer, "fhnw", false),
+        ("claude", Role::Architect, "claude", false),
+        ("codex", Role::SeniorReviewer, "codex", false),
+    ];
+    let mut map = OrderedMap::new();
+    for (id, role, provider, can_write) in found {
+        let mut value = agent_for(id, role, provider);
+        value.can_write = can_write;
+        map.insert(id.to_string(), value);
+    }
+    map
+}
+
+/// A provider as tests/conftest.py's REACH gives it: fhnw is unlimited, claude and codex are external.
+pub fn provider_config(name: &str, max_turns: Option<i64>) -> ProviderConfig {
+    let mut value = json!({"kind": "mock", "reach": reach(name).as_str()});
+    if let Some(turns) = max_turns {
+        value["max_turns"] = json!(turns);
+    }
+    parse(value).expect("valid test provider")
+}
+
+fn toml_string(text: &str) -> String {
+    serde_json::to_string(text).expect("serialize string")
+}
+
+/// Writes an agent file without its id, which is the file stem.
+pub fn write_agent(root: &Path, id: &str, agent: &AgentDef) {
+    let mut lines = vec![
+        format!("role = {}", toml_string(agent.role.as_str())),
+        format!("provider = {}", toml_string(&agent.provider)),
+        format!("model = {}", toml_string(&agent.model)),
+        format!("responsibilities = {}", toml_string(&agent.responsibilities)),
+        format!("can_write = {}", agent.can_write),
+        format!("elastic = {}", agent.elastic),
+        format!("turn_timeout = {}", agent.turn_timeout),
+    ];
+    if let Some(effort) = &agent.effort {
+        lines.push(format!("effort = {}", toml_string(effort)));
+    }
+    if !agent.tools.is_empty() {
+        let tools: Vec<String> = agent.tools.iter().map(|tool| toml_string(tool)).collect();
+        lines.push(format!("tools = [{}]", tools.join(", ")));
+    }
+    fs::write(root.join("agents").join(format!("{id}.toml")), lines.join("\n") + "\n")
+        .expect("write agent file");
+}
+
+/// A temporary project root with configuration and the conftest agents.
+pub fn config_root() -> TempDir {
+    let root = tempfile::tempdir().expect("create temporary project root");
+    fs::create_dir_all(root.path().join("config")).expect("create config folder");
+    fs::create_dir_all(root.path().join("agents")).expect("create agents folder");
+    fs::write(
+        root.path().join("config/default.toml"),
+        concat!(
+            "[providers.fhnw]\nkind = \"mock\"\nreach = \"fhnw\"\n",
+            "[providers.claude]\nkind = \"mock\"\nreach = \"external\"\n",
+            "[providers.codex]\nkind = \"mock\"\nreach = \"external\"\n",
+        ),
+    )
+    .expect("write default configuration");
+    for (id, agent) in agents() {
+        write_agent(root.path(), &id, &agent);
+    }
+    root
+}
+
+/// A temporary root and settings with the conftest agents and the three test providers.
+pub fn settings_fixture() -> (TempDir, Settings) {
+    let root = config_root();
+    let mut settings = load(Some(root.path())).expect("load test settings");
+    settings.agents = agents();
+    (root, settings)
+}
+
 /// The source repository used by office tests: `app.py` and `AGENTS.md`.
 pub fn source_repo(parent: &Path) -> PathBuf {
     let folder = parent.join("source");
-    init_repo(&folder, &[("app.py", "x = 1\n"), ("AGENTS.md", "rules\n")])
+    init_repo(&folder, &[("app.py", "x = 1\n"), ("AGENTS.md", "rules\n")]);
+    folder
 }
