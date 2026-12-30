@@ -297,13 +297,54 @@ impl Drop for Page {
     }
 }
 
+#[derive(Clone, Copy)]
+enum ChunkState {
+    Size,
+    Data(u64),
+    DataCrlf(bool),
+    Trailers,
+}
+
+#[derive(Clone, Copy)]
+enum ScanState {
+    RequestLine,
+    Headers,
+    Body(u64),
+    Chunked(ChunkState),
+    Opaque,
+    Discard,
+}
+
+fn trim_ascii(bytes: &[u8]) -> &[u8] {
+    let mut start = 0;
+    let mut end = bytes.len();
+    while start < end && bytes[start].is_ascii_whitespace() {
+        start += 1;
+    }
+    while end > start && bytes[end - 1].is_ascii_whitespace() {
+        end -= 1;
+    }
+    &bytes[start..end]
+}
+
 struct TimedIo {
     inner: tokio::net::TcpStream,
     write_armed: bool,
     write_timeout: Pin<Box<tokio::time::Sleep>>,
+    state: ScanState,
     line_len: usize,
-    in_headers: bool,
-    previous: u8,
+    line_buf: Vec<u8>,
+    request_line: Vec<u8>,
+    header_lines: Vec<(Vec<u8>, bool)>,
+    is_post: bool,
+    content_length_count: usize,
+    content_length_invalid: bool,
+    content_length_ambiguous: bool,
+    content_length: u64,
+    has_transfer_encoding: bool,
+    chunked: bool,
+    pending: Vec<u8>,
+    pending_offset: usize,
     reject_response: Option<Vec<u8>>,
     reject_offset: usize,
     finished: bool,
@@ -315,36 +356,256 @@ impl TimedIo {
             inner,
             write_armed: false,
             write_timeout: Box::pin(tokio::time::sleep(Duration::from_secs(TIMEOUT_SECS))),
+            state: ScanState::RequestLine,
             line_len: 0,
-            in_headers: false,
-            previous: 0,
+            line_buf: Vec::new(),
+            request_line: Vec::new(),
+            header_lines: Vec::new(),
+            is_post: false,
+            content_length_count: 0,
+            content_length_invalid: false,
+            content_length_ambiguous: false,
+            content_length: 0,
+            has_transfer_encoding: false,
+            chunked: false,
+            pending: Vec::new(),
+            pending_offset: 0,
             reject_response: None,
             reject_offset: 0,
             finished: false,
         }
     }
 
-    fn scan_byte(&mut self, byte: u8) -> bool {
-        if self.in_headers {
-            self.line_len += 1;
-            if self.line_len > MAX_HEADER_LINE {
-                return true;
-            }
-            if byte == b'\n' {
-                let blank =
-                    self.line_len == 1 || (self.line_len == 2 && self.previous == b'\r');
-                self.line_len = 0;
-                if blank {
-                    self.in_headers = false;
+    fn clear_request_fields(&mut self) {
+        self.request_line.clear();
+        self.header_lines.clear();
+        self.is_post = false;
+        self.content_length_count = 0;
+        self.content_length_invalid = false;
+        self.content_length_ambiguous = false;
+        self.content_length = 0;
+        self.has_transfer_encoding = false;
+        self.chunked = false;
+    }
+
+    fn reject(&mut self, response: Vec<u8>) {
+        self.pending.clear();
+        self.pending_offset = 0;
+        self.reject_response = Some(response);
+        self.reject_offset = 0;
+        self.state = ScanState::Discard;
+    }
+
+    fn record_header(&mut self, line: Vec<u8>) {
+        let mut body = &line[..];
+        if body.ends_with(b"\n") {
+            body = &body[..body.len() - 1];
+        }
+        if body.ends_with(b"\r") {
+            body = &body[..body.len() - 1];
+        }
+        let Some(colon) = body.iter().position(|&byte| byte == b':') else {
+            self.header_lines.push((line, false));
+            return;
+        };
+        let name = trim_ascii(&body[..colon]);
+        let value = trim_ascii(&body[colon + 1..]);
+        let is_length = name.eq_ignore_ascii_case(b"content-length");
+        if is_length {
+            self.content_length_count += 1;
+            let parsed = if !value.is_empty() && value.iter().all(|byte| byte.is_ascii_digit()) {
+                std::str::from_utf8(value)
+                    .ok()
+                    .and_then(|text| text.parse::<u64>().ok())
+            } else {
+                None
+            };
+            match parsed {
+                Some(length) => self.content_length = length,
+                None => {
+                    self.content_length_invalid = true;
+                    let words = value
+                        .split(|byte| byte.is_ascii_whitespace())
+                        .filter(|part| !part.is_empty())
+                        .count();
+                    if value.contains(&b',') || words > 1 {
+                        self.content_length_ambiguous = true;
+                    }
                 }
             }
-            self.previous = byte;
-        } else if byte == b'\n' {
-            self.line_len = 0;
-            self.in_headers = true;
-            self.previous = byte;
         }
-        false
+        if name.eq_ignore_ascii_case(b"transfer-encoding") {
+            self.has_transfer_encoding = true;
+            self.chunked = value
+                .split(|byte| *byte == b',')
+                .any(|part| trim_ascii(part).eq_ignore_ascii_case(b"chunked"));
+        }
+        self.header_lines.push((line, is_length));
+    }
+
+    fn finish_headers(&mut self, blank_line: Vec<u8>) {
+        let strip_invalid_length = self.is_post
+            && self.content_length_count == 1
+            && self.content_length_invalid
+            && !self.content_length_ambiguous
+            && !self.has_transfer_encoding;
+        let has_transfer_encoding = self.has_transfer_encoding;
+        let chunked = self.chunked;
+        let length_count = self.content_length_count;
+        let length_invalid = self.content_length_invalid;
+        let length = self.content_length;
+        let mut block = std::mem::take(&mut self.request_line);
+        for (line, is_length) in std::mem::take(&mut self.header_lines) {
+            if strip_invalid_length && is_length {
+                continue;
+            }
+            block.extend_from_slice(&line);
+        }
+        block.extend_from_slice(&blank_line);
+        self.clear_request_fields();
+        self.pending.extend_from_slice(&block);
+        self.line_len = 0;
+        self.line_buf.clear();
+        if strip_invalid_length {
+            self.state = ScanState::Discard;
+        } else if has_transfer_encoding {
+            if chunked {
+                self.state = ScanState::Chunked(ChunkState::Size);
+            } else {
+                self.state = ScanState::Opaque;
+            }
+        } else if length_count == 0 {
+            self.state = ScanState::RequestLine;
+        } else if length_count == 1 && !length_invalid {
+            if length == 0 {
+                self.state = ScanState::RequestLine;
+            } else {
+                self.state = ScanState::Body(length);
+            }
+        } else {
+            self.state = ScanState::Opaque;
+        }
+    }
+
+    fn scan_byte(&mut self, byte: u8) {
+        match self.state {
+            ScanState::RequestLine => {
+                self.line_len += 1;
+                if self.line_len > MAX_HEADER_LINE {
+                    self.reject(request_line_too_large_response());
+                    return;
+                }
+                self.line_buf.push(byte);
+                if byte == b'\n' {
+                    let line = std::mem::take(&mut self.line_buf);
+                    let method = line
+                        .split(|byte| *byte == b' ' || *byte == b'\t')
+                        .next()
+                        .unwrap_or(&[]);
+                    self.is_post = method == b"POST";
+                    self.request_line = line;
+                    self.line_len = 0;
+                    self.state = ScanState::Headers;
+                }
+            }
+            ScanState::Headers => {
+                self.line_len += 1;
+                if self.line_len > MAX_HEADER_LINE {
+                    self.reject(header_too_large_response());
+                    return;
+                }
+                self.line_buf.push(byte);
+                if byte == b'\n' {
+                    let line = std::mem::take(&mut self.line_buf);
+                    self.line_len = 0;
+                    if line == b"\n" || line == b"\r\n" {
+                        self.finish_headers(line);
+                    } else {
+                        self.record_header(line);
+                    }
+                }
+            }
+            ScanState::Body(remaining) => {
+                self.pending.push(byte);
+                if remaining <= 1 {
+                    self.state = ScanState::RequestLine;
+                    self.line_len = 0;
+                } else {
+                    self.state = ScanState::Body(remaining - 1);
+                }
+            }
+            ScanState::Chunked(chunk) => match chunk {
+                ChunkState::Size => {
+                    self.pending.push(byte);
+                    self.line_len += 1;
+                    self.line_buf.push(byte);
+                    if byte == b'\n' {
+                        let line = std::mem::take(&mut self.line_buf);
+                        let mut body = &line[..];
+                        if body.ends_with(b"\n") {
+                            body = &body[..body.len() - 1];
+                        }
+                        if body.ends_with(b"\r") {
+                            body = &body[..body.len() - 1];
+                        }
+                        let size_text = trim_ascii(body)
+                            .split(|byte| *byte == b';')
+                            .next()
+                            .unwrap_or(&[]);
+                        let size = std::str::from_utf8(size_text)
+                            .ok()
+                            .and_then(|text| u64::from_str_radix(text, 16).ok());
+                        self.line_len = 0;
+                        self.state = match size {
+                            Some(0) => ScanState::Chunked(ChunkState::Trailers),
+                            Some(size) => ScanState::Chunked(ChunkState::Data(size)),
+                            None => ScanState::Opaque,
+                        };
+                    }
+                }
+                ChunkState::Data(remaining) => {
+                    self.pending.push(byte);
+                    if remaining <= 1 {
+                        self.state = ScanState::Chunked(ChunkState::DataCrlf(false));
+                    } else {
+                        self.state = ScanState::Chunked(ChunkState::Data(remaining - 1));
+                    }
+                }
+                ChunkState::DataCrlf(seen_cr) => {
+                    self.pending.push(byte);
+                    if byte == b'\n' {
+                        self.state = ScanState::Chunked(ChunkState::Size);
+                        self.line_len = 0;
+                    } else if !seen_cr && byte == b'\r' {
+                        self.state = ScanState::Chunked(ChunkState::DataCrlf(true));
+                    } else {
+                        self.state = ScanState::Chunked(ChunkState::DataCrlf(false));
+                    }
+                }
+                ChunkState::Trailers => {
+                    self.pending.push(byte);
+                    self.line_buf.push(byte);
+                    if byte == b'\n' {
+                        let line = std::mem::take(&mut self.line_buf);
+                        if line == b"\n" || line == b"\r\n" {
+                            self.state = ScanState::RequestLine;
+                            self.line_len = 0;
+                        }
+                    }
+                }
+            },
+            ScanState::Opaque => self.pending.push(byte),
+            ScanState::Discard => {}
+        }
+    }
+
+    fn process_input(&mut self, data: &[u8]) {
+        for &byte in data {
+            self.scan_byte(byte);
+            if self.reject_response.is_some() || self.finished {
+                break;
+            }
+        }
     }
 
     fn poll_rejection(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -415,41 +676,41 @@ impl AsyncRead for TimedIo {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        if self.finished {
-            return Poll::Ready(Ok(()));
-        }
-        if self.reject_response.is_some() {
-            return self.as_mut().get_mut().poll_rejection(cx);
-        }
-        if buf.remaining() == 0 {
-            return Poll::Ready(Ok(()));
-        }
-        let mut scratch = [0u8; 8192];
-        let capacity = buf.remaining().min(scratch.len());
-        let mut read_buf = ReadBuf::new(&mut scratch[..capacity]);
-        match Pin::new(&mut self.inner).poll_read(cx, &mut read_buf) {
-            Poll::Pending => Poll::Pending,
-            Poll::Ready(Err(error)) => Poll::Ready(Err(error)),
-            Poll::Ready(Ok(())) => {
-                let filled = read_buf.filled();
-                if filled.is_empty() {
-                    return Poll::Ready(Ok(()));
-                }
+        loop {
+            if self.pending_offset < self.pending.len() {
                 let this = self.as_mut().get_mut();
-                let mut violation = false;
-                for &byte in filled {
-                    if this.scan_byte(byte) {
-                        violation = true;
-                        break;
+                let available = &this.pending[this.pending_offset..];
+                let amount = available.len().min(buf.remaining());
+                buf.put_slice(&available[..amount]);
+                this.pending_offset += amount;
+                if this.pending_offset == this.pending.len() {
+                    this.pending.clear();
+                    this.pending_offset = 0;
+                }
+                return Poll::Ready(Ok(()));
+            }
+            if self.reject_response.is_some() {
+                return self.as_mut().get_mut().poll_rejection(cx);
+            }
+            if self.finished {
+                return Poll::Ready(Ok(()));
+            }
+            if buf.remaining() == 0 {
+                return Poll::Ready(Ok(()));
+            }
+            let mut scratch = [0u8; 8192];
+            let mut read_buf = ReadBuf::new(&mut scratch);
+            match Pin::new(&mut self.inner).poll_read(cx, &mut read_buf) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                Poll::Ready(Ok(())) => {
+                    let filled = read_buf.filled();
+                    if filled.is_empty() {
+                        self.as_mut().get_mut().finished = true;
+                        return Poll::Ready(Ok(()));
                     }
+                    self.as_mut().get_mut().process_input(filled);
                 }
-                if violation {
-                    this.reject_response = Some(header_too_large_response());
-                    this.reject_offset = 0;
-                    return this.poll_rejection(cx);
-                }
-                buf.put_slice(filled);
-                Poll::Ready(Ok(()))
             }
         }
     }
@@ -695,6 +956,21 @@ fn build_response(reply: Reply) -> HttpResponse {
     builder
         .body(body_from(Bytes::new()))
         .expect("valid response")
+}
+
+fn request_line_too_large_response() -> Vec<u8> {
+    let body = "<!DOCTYPE HTML>\n<html lang=\"en\">\n    <head>\n        <meta charset=\"utf-8\">\n        \
+         <style type=\"text/css\">\n            :root {\n                color-scheme: light dark;\n            }\n        \
+         </style>\n        <title>Error response</title>\n    </head>\n    <body>\n        \
+         <h1>Error response</h1>\n        <p>Error code: 414</p>\n        \
+         <p>Message: Request-URI Too Long.</p>\n        \
+         <p>Error code explanation: 414 - Request-URI Too Long.</p>\n    </body>\n</html>\n";
+    format!(
+        "HTTP/1.1 414 Request-URI Too Long\r\nServer: {NAME}\r\nDate: {}\r\nConnection: close\r\nContent-Type: text/html;charset=utf-8\r\nContent-Length: {}\r\n\r\n{body}",
+        http_date(),
+        body.len()
+    )
+    .into_bytes()
 }
 
 fn header_too_large_response() -> Vec<u8> {
@@ -1004,7 +1280,8 @@ async fn handle_post(
         return Err(bad_json());
     }
     let body = read_body(request, length).await?;
-    let value: Value = serde_json::from_slice(&body).map_err(|_| bad_json())?;
+    let input = body.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&body);
+    let value: Value = serde_json::from_slice(input).map_err(|_| bad_json())?;
     let Value::Object(map) = value else {
         return Err(bad_json());
     };

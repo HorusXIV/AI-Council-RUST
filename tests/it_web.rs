@@ -569,3 +569,114 @@ async fn test_two_large_headers_are_accepted() {
     })
     .await;
 }
+
+async fn raw_request(port: i64, request: &[u8]) -> String {
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port as u16))
+        .await
+        .expect("connect");
+    stream.write_all(request).await.expect("write request");
+    let mut response = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut response))
+        .await
+        .expect("response in time")
+        .expect("read response");
+    String::from_utf8_lossy(&response).into_owned()
+}
+
+#[tokio::test]
+async fn test_an_oversized_request_line_is_refused() {
+    local(async {
+        let fixture = page_fixture();
+        let port = fixture.page.port;
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port as u16))
+            .await
+            .expect("connect");
+        let request = vec![b'A'; 65_537];
+        stream.write_all(&request).await.expect("write request");
+        let mut response = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut response))
+            .await
+            .expect("response in time")
+            .expect("read response");
+        let text = String::from_utf8_lossy(&response);
+        assert!(text.starts_with("HTTP/1.1 414"), "{text:?}");
+        fixture.page.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_a_malformed_content_length_gets_the_json_refusal() {
+    local(async {
+        let fixture = page_fixture();
+        let page = &fixture.page;
+        let port = page.port;
+        let body = b"{\n \"action\": \"pause\"\n}";
+        let mut authenticated = format!(
+            "POST /api/action HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Council-Key: {}\r\n\
+             Origin: http://127.0.0.1:{port}\r\nContent-Type: application/json\r\n\
+             Content-Length: abc\r\nConnection: close\r\n\r\n",
+            page.key
+        )
+        .into_bytes();
+        authenticated.extend_from_slice(body);
+        let text = raw_request(port, &authenticated).await;
+        assert!(text.starts_with("HTTP/1.1 400"), "{text:?}");
+        let lowered = text.to_ascii_lowercase();
+        assert!(lowered.contains("content-security-policy:"), "{text:?}");
+        assert!(lowered.contains("cache-control: no-cache"), "{text:?}");
+        assert!(text.contains("a small JSON object is needed"), "{text:?}");
+
+        let mut unknown_host = format!(
+            "POST /api/action HTTP/1.1\r\nHost: evil.example\r\nX-Council-Key: {}\r\n\
+             Origin: http://127.0.0.1:{port}\r\nContent-Type: application/json\r\n\
+             Content-Length: abc\r\n\r\n",
+            page.key
+        )
+        .into_bytes();
+        unknown_host.extend_from_slice(body);
+        let text = raw_request(port, &unknown_host).await;
+        assert!(text.starts_with("HTTP/1.1 403"), "{text:?}");
+
+        let mut missing_key = format!(
+            "POST /api/action HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\
+             Origin: http://127.0.0.1:{port}\r\nContent-Type: application/json\r\n\
+             Content-Length: abc\r\n\r\n"
+        )
+        .into_bytes();
+        missing_key.extend_from_slice(body);
+        let text = raw_request(port, &missing_key).await;
+        assert!(text.starts_with("HTTP/1.1 401"), "{text:?}");
+        page.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_a_bom_before_json_is_accepted() {
+    local(async {
+        let (root, settings) = settings_with_state();
+        let page = Page::new(Rc::clone(&settings), None).expect("bind web page");
+        page.start().expect("start web page");
+        let db = Rc::new(Database::open(&settings.database()).expect("open database"));
+        let browser = Browser::new(&page);
+        let mut body = b"\xEF\xBB\xBF".to_vec();
+        body.extend_from_slice(br#"{"action":"pause"}"#);
+        let reply = browser
+            .post("/api/action")
+            .header("Content-Type", "application/json")
+            .body(body)
+            .send()
+            .await
+            .expect("POST BOM JSON");
+        assert_eq!(reply.status(), StatusCode::OK);
+        let value: Value = reply.json().await.expect("JSON reply");
+        assert!(value["message"].is_string(), "{value}");
+        assert_eq!(db.flag("paused").unwrap().as_deref(), Some("1"));
+        drop(browser);
+        page.shutdown().await;
+        drop(db);
+        drop(root);
+    })
+    .await;
+}
