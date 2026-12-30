@@ -64,6 +64,7 @@ pub struct TaskFields {
     pub agent_id: Option<Option<String>>,
     pub lease_owner: Option<Option<String>>,
     pub lease_expires: Option<Option<f64>>,
+    pub priority: Option<i64>,
     pub attempts: Option<i64>,
     pub spent_before: Option<i64>,
     pub not_before: Option<f64>,
@@ -750,6 +751,10 @@ impl TaskStore {
             if let Some(value) = fields.lease_expires {
                 columns.push("lease_expires");
                 values.push(optional_float(value));
+            }
+            if let Some(value) = fields.priority {
+                columns.push("priority");
+                values.push(Value::Integer(value));
             }
             if let Some(value) = fields.attempts {
                 columns.push("attempts");

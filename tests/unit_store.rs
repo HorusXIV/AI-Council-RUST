@@ -928,6 +928,30 @@ fn test_submit_keeps_graph_key_order() {
     assert_eq!(order, keys);
 }
 
+#[test]
+fn test_start_over_can_raise_priority_in_the_same_transition() {
+    let (_folder, db) = base::db();
+    let store = base::store(&db);
+    let job = base::job(&store);
+    let ids = base::add(&store, &job, &["a", "b"], &[]).unwrap();
+    store
+        .transition(&ids["b"], S::NeedsHelp, "", TaskFields::default())
+        .unwrap();
+    let retried = store
+        .start_over(
+            &ids["b"],
+            "urgent retry",
+            TaskFields {
+                priority: Some(10),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(retried.priority, 10);
+    let first = store.dispatchable().unwrap().remove(0);
+    assert_eq!(first.id, ids["b"]);
+}
+
 #[derive(Debug, thiserror::Error)]
 enum TestError {
     #[error(transparent)]
