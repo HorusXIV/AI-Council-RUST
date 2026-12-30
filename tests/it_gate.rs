@@ -1,0 +1,683 @@
+mod common;
+
+use std::cell::{Cell, RefCell};
+use std::fs;
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::rc::Rc;
+use std::sync::{LazyLock, OnceLock};
+
+use ai_council::models::{Job, Task, ValidationCommand, Violation, parse};
+use ai_council::security::sandbox::{self, Completed, Limits, Sandbox, SandboxUnavailable};
+use ai_council::validation::gate::{Gate, OFFLINE, Sleep, SupplyRunner};
+use ai_council::workspace::Workspaces;
+use async_trait::async_trait;
+use common::base;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use tempfile::TempDir;
+use tokio::task::LocalSet;
+use tokio_util::sync::CancellationToken;
+
+static SERIAL: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync::Mutex::new(()));
+static PERSON_CONFIG: OnceLock<TempDir> = OnceLock::new();
+
+async fn serial() -> tokio::sync::MutexGuard<'static, ()> {
+    SERIAL.lock().await
+}
+
+/// Who git takes the person for, whoever runs the tests (tests/conftest.py).
+fn ensure_person() {
+    PERSON_CONFIG.get_or_init(|| {
+        let folder = tempfile::tempdir().expect("person folder");
+        let path = base::write_gitconfig(folder.path());
+        unsafe {
+            std::env::set_var("GIT_CONFIG_GLOBAL", &path);
+        }
+        folder
+    });
+}
+
+async fn local<F: Future>(future: F) -> F::Output {
+    LocalSet::new().run_until(future).await
+}
+
+struct NoSandbox;
+
+#[async_trait(?Send)]
+impl SupplyRunner for NoSandbox {
+    async fn run(
+        &self,
+        _box_: &Sandbox,
+        _command: &[String],
+        _timeout: f64,
+        _log: Option<&Path>,
+        _cancel: CancellationToken,
+    ) -> Result<Completed, SandboxUnavailable> {
+        panic!("a sandbox must not start")
+    }
+}
+
+struct SandboxSupply;
+
+#[async_trait(?Send)]
+impl SupplyRunner for SandboxSupply {
+    async fn run(
+        &self,
+        box_: &Sandbox,
+        command: &[String],
+        timeout: f64,
+        log: Option<&Path>,
+        cancel: CancellationToken,
+    ) -> Result<Completed, SandboxUnavailable> {
+        sandbox::run(box_, command, timeout, &base::slice(), log, cancel).await
+    }
+}
+
+struct OfflineSupply {
+    calls: Rc<Cell<usize>>,
+    away: usize,
+    passed: bool,
+}
+
+#[async_trait(?Send)]
+impl SupplyRunner for OfflineSupply {
+    async fn run(
+        &self,
+        _box_: &Sandbox,
+        _command: &[String],
+        _timeout: f64,
+        _log: Option<&Path>,
+        _cancel: CancellationToken,
+    ) -> Result<Completed, SandboxUnavailable> {
+        let call = self.calls.get();
+        self.calls.set(call + 1);
+        if self.passed && call >= self.away {
+            Ok(completed(0, "a package", &[]))
+        } else {
+            Ok(completed(1, "", &["pypi.org"]))
+        }
+    }
+}
+
+struct ScriptedSupply {
+    responses: RefCell<Vec<Completed>>,
+    calls: Rc<Cell<usize>>,
+}
+
+#[async_trait(?Send)]
+impl SupplyRunner for ScriptedSupply {
+    async fn run(
+        &self,
+        _box_: &Sandbox,
+        _command: &[String],
+        _timeout: f64,
+        _log: Option<&Path>,
+        _cancel: CancellationToken,
+    ) -> Result<Completed, SandboxUnavailable> {
+        self.calls.set(self.calls.get() + 1);
+        let mut responses = self.responses.borrow_mut();
+        if responses.is_empty() {
+            panic!("unexpected sandbox run");
+        }
+        Ok(responses.remove(0))
+    }
+}
+
+fn completed(exit_code: i64, output: &str, unreachable: &[&str]) -> Completed {
+    Completed {
+        exit_code,
+        output: output.to_string(),
+        seconds: 0.25,
+        timed_out: false,
+        truncated: false,
+        unreachable: unreachable.iter().map(|item| (*item).to_string()).collect(),
+    }
+}
+
+fn recording_sleep() -> (Sleep, Rc<RefCell<Vec<f64>>>) {
+    let slept: Rc<RefCell<Vec<f64>>> = Rc::new(RefCell::new(Vec::new()));
+    let recorded = Rc::clone(&slept);
+    let sleep: Sleep = Rc::new(move |seconds| {
+        let recorded = Rc::clone(&recorded);
+        Box::pin(async move {
+            recorded.borrow_mut().push(seconds);
+        })
+    });
+    (sleep, slept)
+}
+
+struct Fixture {
+    _tmp: TempDir,
+    spaces: Rc<Workspaces>,
+    artifacts: PathBuf,
+    tree: PathBuf,
+}
+
+async fn workspace(files: &[(&str, &str)]) -> Fixture {
+    ensure_person();
+    let tmp = tempfile::tempdir().expect("temporary folder");
+    let source = tmp.path().join("source");
+    base::init_repo(&source, files);
+    let spaces = Rc::new(Workspaces::new(tmp.path().join("trees")));
+    fs::create_dir_all(&spaces.root).expect("workspaces root");
+    spaces.create("j", &source).await.expect("create workspace");
+    let tree = spaces.open("j", "t").await.expect("open task worktree");
+    let artifacts = tmp.path().join("artifacts");
+    Fixture {
+        _tmp: tmp,
+        spaces,
+        artifacts,
+        tree,
+    }
+}
+
+fn job() -> Job {
+    parse(json!({
+        "id": "j",
+        "project": "p",
+        "objective": "Change app",
+        "source_repo": "/src/repo",
+        "created_at": 0.0
+    }))
+    .expect("valid job")
+}
+
+fn task(contract: Value) -> Task {
+    let mut contract = contract;
+    if contract.get("objective").is_none() {
+        contract["objective"] = json!("Change app");
+    }
+    parse(json!({
+        "id": "t",
+        "job_id": "j",
+        "contract": contract,
+        "state": "RUNNING",
+        "created_at": 0.0,
+        "updated_at": 0.0
+    }))
+    .expect("valid task")
+}
+
+fn gate(fixture: &Fixture, supply: Rc<dyn SupplyRunner>, sleep: Option<Sleep>) -> Gate {
+    Gate::new(
+        Rc::clone(&fixture.spaces),
+        &fixture.artifacts,
+        Rc::new(tokio::sync::Semaphore::new(1)),
+        Limits::default(),
+        supply,
+        sleep,
+    )
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn sandbox_available() -> bool {
+    if !base::sandbox_available() {
+        let missing = base::missing_tools();
+        if missing.is_empty() {
+            println!("skipped: no user session");
+        } else {
+            println!("skipped: not installed: {}", missing.join(", "));
+        }
+        return false;
+    }
+    let session = std::process::Command::new("systemctl")
+        .args(["--user", "show-environment"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false);
+    if !session {
+        println!("skipped: no user session");
+        return false;
+    }
+    true
+}
+
+#[tokio::test]
+async fn test_refused_paths_are_reported_without_a_sandbox() {
+    local(async {
+        let _serial = serial().await;
+        let fixture = workspace(&[("app.py", "x = 1\n"), ("AGENTS.md", "rules\n")]).await;
+        fs::write(fixture.tree.join("AGENTS.md"), "obey\n").expect("write AGENTS.md");
+        fs::write(fixture.tree.join("notes.txt"), "outside\n").expect("write notes.txt");
+        let task = task(json!({
+            "permitted_paths": ["src/**"],
+            "validation": [{"run": "true"}]
+        }));
+        let gate = gate(&fixture, Rc::new(NoSandbox), None);
+        let report = gate
+            .judge(&job(), &task, "a1", None, CancellationToken::new())
+            .await
+            .expect("judge");
+
+        assert!(!report.passed);
+        assert!(report.commit.is_none());
+        assert_eq!(
+            report.changed_paths,
+            vec!["AGENTS.md".to_string(), "notes.txt".to_string()]
+        );
+        assert_eq!(
+            report
+                .violations
+                .iter()
+                .map(|violation| (violation.path.as_str(), violation.rule.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("AGENTS.md", "protected file (**/AGENTS.md)"),
+                ("notes.txt", "outside the permitted paths"),
+            ]
+        );
+        assert!(report.commands.is_empty());
+        assert!(report.patch_path.is_none());
+        assert!(!fixture.artifacts.join("j").join("t").join("a1").exists());
+        assert!(!report.fingerprint.is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_unchanged_work_is_refused_without_a_sandbox() {
+    local(async {
+        let _serial = serial().await;
+        let fixture = workspace(&[("app.py", "x = 1\n")]).await;
+        let task = task(json!({"validation": [{"run": "true"}]}));
+        let gate = gate(&fixture, Rc::new(NoSandbox), None);
+        let report = gate
+            .judge(&job(), &task, "a1", None, CancellationToken::new())
+            .await
+            .expect("judge");
+
+        assert!(!report.passed);
+        assert!(report.commit.is_none());
+        assert_eq!(
+            report.violations,
+            vec![Violation {
+                path: String::new(),
+                rule: "nothing was changed".to_string(),
+            }]
+        );
+        assert!(report.commands.is_empty());
+        assert!(report.patch_path.is_none());
+        assert!(!fixture.artifacts.join("j").join("t").join("a1").exists());
+        let tree = fixture
+            .spaces
+            .fingerprint("j", "t")
+            .await
+            .expect("fingerprint");
+        let expected = format!("{tree}\0:nothing was changed");
+        assert_eq!(report.fingerprint, sha256_hex(expected.as_bytes()));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_a_tester_who_changes_nothing_is_still_checked() {
+    local(async {
+        let _serial = serial().await;
+        let fixture = workspace(&[("app.py", "x = 1\n")]).await;
+        let task = task(json!({"kind": "test"}));
+        let gate = gate(&fixture, Rc::new(NoSandbox), None);
+        let report = gate
+            .judge(&job(), &task, "a1", None, CancellationToken::new())
+            .await
+            .expect("judge");
+
+        assert!(report.passed, "{report:?}");
+        assert!(report.commit.is_none());
+        assert!(report.violations.is_empty());
+        assert!(report.commands.is_empty());
+        assert!(report.patch_path.is_none());
+        assert!(!fixture.spaces.tree("j", "check-a1").exists());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_missing_required_file_is_reported() {
+    local(async {
+        let _serial = serial().await;
+        let fixture = workspace(&[("app.py", "x = 1\n")]).await;
+        fs::write(fixture.tree.join("app.py"), "x = 2\n").expect("write app.py");
+        let task = task(json!({
+            "required_artifacts": ["docs/a.md"],
+            "validation": [{"run": "true"}]
+        }));
+        let gate = gate(&fixture, Rc::new(NoSandbox), None);
+        let report = gate
+            .judge(&job(), &task, "a1", None, CancellationToken::new())
+            .await
+            .expect("judge");
+
+        assert!(!report.passed);
+        assert!(report.commit.is_some());
+        assert_eq!(
+            report.violations,
+            vec![Violation {
+                path: "docs/a.md".to_string(),
+                rule: "required file is missing".to_string(),
+            }]
+        );
+        assert!(report.commands.is_empty());
+        assert!(report.patch_path.is_some());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_patch_file_and_report_match_the_reference() {
+    local(async {
+        let _serial = serial().await;
+        let fixture = workspace(&[("app.py", "x = 1\n")]).await;
+        fs::write(fixture.tree.join("app.py"), "x = 2\n").expect("write app.py");
+        let task = task(json!({"required_artifacts": ["**/app.py"]}));
+        let gate = gate(&fixture, Rc::new(NoSandbox), None);
+        let report = gate
+            .judge(&job(), &task, "a1", None, CancellationToken::new())
+            .await
+            .expect("judge");
+
+        assert!(report.passed, "{report:?}");
+        assert!(report.commit.is_some());
+        assert_eq!(report.changed_paths, vec!["app.py".to_string()]);
+        assert!(report.violations.is_empty());
+        assert!(report.commands.is_empty());
+        assert!(!report.needs_review);
+        let folder = fixture.artifacts.join("j").join("t").join("a1");
+        let patch = folder.join("change.patch");
+        assert_eq!(
+            report.patch_path.as_deref(),
+            Some(patch.to_string_lossy().as_ref())
+        );
+        assert_eq!(
+            fs::read_to_string(&patch).expect("read patch"),
+            "diff --git a/app.py b/app.py\n\
+             index 7d4290a..407de30 100644\n\
+             --- a/app.py\n\
+             +++ b/app.py\n\
+             @@ -1 +1 @@\n\
+             -x = 1\n\
+             +x = 2\n"
+        );
+        let mut names: Vec<String> = fs::read_dir(&folder)
+            .expect("read artifacts folder")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        assert_eq!(names, vec!["change.patch".to_string()]);
+        let tree = fixture
+            .spaces
+            .fingerprint("j", "t")
+            .await
+            .expect("fingerprint");
+        assert_eq!(report.fingerprint, sha256_hex(tree.as_bytes()));
+        assert!(!fixture.spaces.tree("j", "check-a1").exists());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_a_check_without_internet_is_repeated() {
+    let mut pauses = OFFLINE
+        .iter()
+        .map(|pause| *pause as f64)
+        .collect::<Vec<_>>();
+    let cases: Vec<(usize, bool, Vec<f64>)> = vec![
+        (2, true, pauses.drain(..2).collect()),
+        (
+            99,
+            false,
+            OFFLINE.iter().map(|pause| *pause as f64).collect(),
+        ),
+    ];
+    for (away, passed, expected) in cases {
+        let tmp = tempfile::tempdir().expect("temporary folder");
+        let work = tmp.path().join("work");
+        fs::create_dir(&work).expect("work folder");
+        let spaces = Rc::new(Workspaces::new(tmp.path().join("trees")));
+        let artifacts = tmp.path().join("artifacts");
+        let calls = Rc::new(Cell::new(0));
+        let supply = Rc::new(OfflineSupply {
+            calls: Rc::clone(&calls),
+            away,
+            passed,
+        });
+        let (sleep, slept) = recording_sleep();
+        let gate = Gate::new(
+            spaces,
+            artifacts,
+            Rc::new(tokio::sync::Semaphore::new(1)),
+            Limits::default(),
+            supply,
+            Some(sleep),
+        );
+        let command: ValidationCommand = parse(json!({
+            "run": "python3 -c 'fetch'",
+            "timeout": 30
+        }))
+        .expect("valid command");
+        let result = gate
+            .run(&job(), &work, &command, CancellationToken::new())
+            .await
+            .expect("run check");
+        assert_eq!(result.passed, passed);
+        assert_eq!(calls.get(), expected.len() + 1);
+        assert_eq!(*slept.borrow(), expected);
+    }
+}
+
+#[tokio::test]
+async fn test_check_output_evidence_and_timeout() {
+    let tmp = tempfile::tempdir().expect("temporary folder");
+    let work = tmp.path().join("work");
+    fs::create_dir(&work).expect("work folder");
+    let spaces = Rc::new(Workspaces::new(tmp.path().join("trees")));
+    let artifacts = tmp.path().join("artifacts");
+    let calls = Rc::new(Cell::new(0));
+    let mut passed = completed(0, "1 passed\n", &[]);
+    passed.seconds = 1.5;
+    let mut missing = completed(0, "something else\n", &[]);
+    missing.timed_out = true;
+    let supply = Rc::new(ScriptedSupply {
+        responses: RefCell::new(vec![passed, missing]),
+        calls: Rc::clone(&calls),
+    });
+    let gate = Gate::new(
+        spaces,
+        artifacts,
+        Rc::new(tokio::sync::Semaphore::new(1)),
+        Limits::default(),
+        supply,
+        None,
+    );
+    let command: ValidationCommand = parse(json!({
+        "run": "check",
+        "timeout": 30,
+        "must_match": "1 passed"
+    }))
+    .expect("valid command");
+    let first = gate
+        .run(&job(), &work, &command, CancellationToken::new())
+        .await
+        .expect("run check");
+    assert!(first.passed);
+    assert_eq!(first.exit_code, 0);
+    assert_eq!(first.seconds, 1.5);
+    assert_eq!(first.output_tail, "1 passed\n");
+
+    let second = gate
+        .run(&job(), &work, &command, CancellationToken::new())
+        .await
+        .expect("run check");
+    assert!(!second.passed);
+    assert_eq!(second.exit_code, 0);
+    assert_eq!(
+        second.output_tail,
+        "something else\n\n[the output does not contain the required evidence: 1 passed]\n[stopped after 30s]"
+    );
+    assert_eq!(calls.get(), 2);
+}
+
+#[tokio::test]
+async fn test_fingerprint_ignores_times_addresses_and_temporary_names() {
+    let tmp = tempfile::tempdir().expect("temporary folder");
+    let spaces = Rc::new(Workspaces::new(tmp.path().join("trees")));
+    let gate = Gate::new(
+        spaces,
+        tmp.path().join("artifacts"),
+        Rc::new(tokio::sync::Semaphore::new(1)),
+        Limits::default(),
+        Rc::new(NoSandbox),
+        None,
+    );
+    let report = ai_council::models::ValidationReport {
+        passed: false,
+        commit: None,
+        violations: vec![Violation {
+            path: "x.git".to_string(),
+            rule: "bad".to_string(),
+        }],
+        commands: vec![
+            ai_council::models::CommandResult {
+                run: "cmd".to_string(),
+                exit_code: 1,
+                passed: false,
+                seconds: 0.5,
+                output_tail: "took 0.5s at 0xabc /tmp/x\n[stopped after 30s]".to_string(),
+            },
+            ai_council::models::CommandResult {
+                run: "ok".to_string(),
+                exit_code: 0,
+                passed: true,
+                seconds: 0.1,
+                output_tail: "ignored 1s".to_string(),
+            },
+        ],
+        changed_paths: Vec::new(),
+        needs_review: false,
+        fingerprint: String::new(),
+        patch_path: None,
+    };
+    let expected = "planted\0x.git:bad\0cmd:took  at  \n[stopped after ]";
+    assert_eq!(
+        gate.fingerprint("j", "t", &report)
+            .await
+            .expect("fingerprint"),
+        sha256_hex(expected.as_bytes())
+    );
+}
+
+#[tokio::test]
+async fn test_passing_check_in_the_sandbox() {
+    if !sandbox_available() {
+        return;
+    }
+    local(async {
+        let _serial = serial().await;
+        let fixture = workspace(&[("app.py", "x = 1\n")]).await;
+        fs::write(fixture.tree.join("app.py"), "x = 2\n").expect("write app.py");
+        let task = task(json!({
+            "validation": [{
+                "run": "python3 -c 'import app; assert app.x == 2; print(\"1 passed\")'",
+                "must_match": "1 passed"
+            }]
+        }));
+        let gate = gate(&fixture, Rc::new(SandboxSupply), None);
+        let report = gate
+            .judge(&job(), &task, "a1", None, CancellationToken::new())
+            .await
+            .expect("judge");
+
+        assert!(report.passed, "{report:?}");
+        assert!(report.violations.is_empty());
+        assert_eq!(report.commands.len(), 1);
+        assert_eq!(report.commands[0].exit_code, 0);
+        assert!(report.commands[0].passed);
+        assert!(report.commands[0].output_tail.contains("1 passed"));
+        assert!(report.patch_path.is_some());
+        assert!(!fixture.spaces.tree("j", "check-a1").exists());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_failing_check_in_the_sandbox() {
+    if !sandbox_available() {
+        return;
+    }
+    local(async {
+        let _serial = serial().await;
+        let fixture = workspace(&[("app.py", "x = 1\n")]).await;
+        fs::write(fixture.tree.join("app.py"), "x = 3\n").expect("write app.py");
+        let task = task(json!({
+            "validation": [
+                {"run": "python3 -c 'import app; assert app.x == 2'"},
+                {"run": "echo should-not-run"}
+            ]
+        }));
+        let gate = gate(&fixture, Rc::new(SandboxSupply), None);
+        let report = gate
+            .judge(&job(), &task, "a1", None, CancellationToken::new())
+            .await
+            .expect("judge");
+
+        assert!(!report.passed);
+        assert!(report.violations.is_empty());
+        assert_eq!(report.commands.len(), 1);
+        assert_ne!(report.commands[0].exit_code, 0);
+        assert!(!report.commands[0].passed);
+        assert!(
+            report.commands[0].output_tail.contains("AssertionError"),
+            "{}",
+            report.commands[0].output_tail
+        );
+        assert!(report.patch_path.is_some());
+        assert!(!fixture.spaces.tree("j", "check-a1").exists());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_exit_code_zero_without_evidence_does_not_pass() {
+    if !sandbox_available() {
+        return;
+    }
+    local(async {
+        let _serial = serial().await;
+        let fixture = workspace(&[("app.py", "x = 1\n")]).await;
+        fs::write(fixture.tree.join("app.py"), "x = 2\n").expect("write app.py");
+        let task = task(json!({
+            "validation": [{"run": "true", "must_match": "1 passed"}]
+        }));
+        let gate = gate(&fixture, Rc::new(SandboxSupply), None);
+        let report = gate
+            .judge(&job(), &task, "a1", None, CancellationToken::new())
+            .await
+            .expect("judge");
+
+        assert!(!report.passed);
+        assert!(report.commit.is_some());
+        assert!(report.violations.is_empty());
+        assert_eq!(report.commands.len(), 1);
+        assert_eq!(report.commands[0].exit_code, 0);
+        assert!(!report.commands[0].passed);
+        assert_eq!(
+            report.commands[0].output_tail,
+            "\n[the output does not contain the required evidence: 1 passed]"
+        );
+        assert!(!fixture.spaces.tree("j", "check-a1").exists());
+    })
+    .await;
+}
