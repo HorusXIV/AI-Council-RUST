@@ -154,7 +154,7 @@ fn test_only_what_is_over_and_safe_is_removed() {
             Case {
                 delivered: false,
                 days: 10.0,
-                result: false,
+                result: true,
                 state: JobState::Cancelled,
                 pull: None,
                 goes: true,
@@ -281,6 +281,35 @@ fn test_what_an_agent_locked_or_linked() {
     assert_eq!(tidy(tmp.path(), &db), vec![job]);
     assert_eq!(fs::read_dir(tmp.path().join("trees")).unwrap().count(), 0);
     assert_eq!(fs::read_to_string(own.join("precious")).unwrap(), "x");
+}
+
+#[test]
+fn test_a_folder_that_cannot_be_checked_leaves_the_job_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_folder, db) = base::db();
+    let store = base::store(&db);
+    let job = left(
+        tmp.path(),
+        &db,
+        &store,
+        JobState::Finished,
+        10.0,
+        true,
+        true,
+        None,
+    );
+    fs::remove_dir_all(tmp.path().join("trees")).unwrap();
+    fs::write(tmp.path().join("trees"), "not a folder").unwrap();
+    assert_eq!(tidy(tmp.path(), &db), Vec::<String>::new());
+    assert!(fs::read_dir(tmp.path().join("homes")).unwrap().count() > 0);
+    assert_eq!(
+        db.value::<i64>(
+            "SELECT count(*) FROM events WHERE job_id = ? AND kind = 'job.tidied'",
+            &[&job]
+        )
+        .unwrap(),
+        Some(0)
+    );
 }
 
 #[test]

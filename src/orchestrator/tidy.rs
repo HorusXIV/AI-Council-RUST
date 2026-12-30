@@ -49,14 +49,22 @@ pub fn tidy_up(
             let task_id: String = task.get("id");
             folders.push(homes.join(task_id));
         }
-        let found: Vec<PathBuf> = folders
-            .into_iter()
-            .filter(|folder| {
-                fs::symlink_metadata(folder)
-                    .map(|meta| meta.is_dir())
-                    .unwrap_or(false)
-            })
-            .collect();
+        let mut found: Vec<PathBuf> = Vec::new();
+        let mut unreadable = false;
+        for folder in folders {
+            match fs::symlink_metadata(&folder) {
+                Ok(meta) if meta.is_dir() => found.push(folder),
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    log::warn!("{} could not be checked: {error}", folder.display());
+                    unreadable = true;
+                }
+            }
+        }
+        if unreadable {
+            continue;
+        }
         if !found.is_empty() {
             for folder in &found {
                 remove(folder)?;
