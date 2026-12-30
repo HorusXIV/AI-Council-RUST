@@ -46,14 +46,20 @@ fn user_session_available() -> bool {
         .unwrap_or(false)
 }
 
+fn skip(reason: &str) {
+    use std::io::Write;
+    let mut err = std::io::stderr();
+    let _ = writeln!(err, "skipped: {reason}");
+}
+
 fn unavailable() -> bool {
     let missing = base::missing_tools();
     if !missing.is_empty() {
-        println!("skipped: not installed: {}", missing.join(", "));
+        skip(&format!("not installed: {}", missing.join(", ")));
         return true;
     }
     if !base::user_session_available() || !user_session_available() {
-        println!("skipped: no user session");
+        skip("no user session");
         return true;
     }
     false

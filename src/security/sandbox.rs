@@ -636,6 +636,12 @@ pub async fn supervise<S: AsRef<OsStr>>(
     if cancel.is_cancelled() {
         return Ok(cancelled_result(started));
     }
+    let free = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return Ok(cancelled_result(started)),
+        free = unit_is_free(unit) => free,
+    };
+    let manage_unit = free;
     let (read_fd, write_fd) = pipe2(OFlag::O_CLOEXEC).map_err(|error| {
         SandboxUnavailable::new(
             io::Error::from_raw_os_error(error as i32).to_string(),
@@ -677,6 +683,7 @@ pub async fn supervise<S: AsRef<OsStr>>(
     let mut guard = CleanupGuard {
         unit: unit.to_string(),
         pid: process.id(),
+        manage_scope: manage_unit,
         armed: true,
     };
     // SAFETY: the AsyncFd takes ownership of this valid pipe descriptor and never replaces it.
@@ -770,7 +777,11 @@ pub async fn supervise<S: AsRef<OsStr>>(
         handle.abort();
         let _ = handle.await;
     }
-    let stopped = stop(unit, &mut process).await;
+    let exited_before_stop = matches!(process.try_wait(), Ok(Some(_)));
+    let partial = String::from_utf8_lossy(&output);
+    let failed_to_start = exited_before_stop
+        && (partial.starts_with("bwrap:") || partial.starts_with("Failed to"));
+    let stopped = stop_with(unit, &mut process, manage_unit && !failed_to_start).await;
     if stopped.is_ok() {
         guard.disarm();
     }
@@ -823,6 +834,7 @@ fn exit_code_of(status: std::process::ExitStatus) -> i64 {
 struct CleanupGuard {
     unit: String,
     pid: Option<u32>,
+    manage_scope: bool,
     armed: bool,
 }
 
@@ -841,8 +853,11 @@ impl Drop for CleanupGuard {
         if let Some(pid) = self.pid {
             let _ = kill_tree(pid);
         }
-        let _ = systemctl_blocking(&["kill", "--signal=SIGKILL", &self.unit]);
-        let _ = systemctl_blocking(&["stop", &self.unit]);
+        if self.manage_scope {
+            let _ = kill_scope_blocking(&self.unit);
+            let _ = systemctl_blocking(&["kill", "--signal=SIGKILL", &self.unit]);
+            let _ = systemctl_blocking(&["stop", &self.unit]);
+        }
     }
 }
 
@@ -886,6 +901,14 @@ async fn load_state(unit: &str) -> Result<String, SandboxUnavailable> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
+async fn unit_is_free(unit: &str) -> bool {
+    let state = tokio::time::timeout(Duration::from_secs(2), load_state(unit)).await;
+    match state {
+        Ok(Ok(value)) => value == "not-found" && live_scope_pids(unit).is_empty(),
+        _ => live_scope_pids(unit).is_empty(),
+    }
+}
+
 fn systemctl_blocking(args: &[&str]) -> i64 {
     use std::process::{Command as StdCommand, Stdio as StdStdio};
     let Ok(mut child) = StdCommand::new("systemctl")
@@ -916,6 +939,15 @@ fn systemctl_blocking(args: &[&str]) -> i64 {
     }
 }
 
+fn stat_fields(pid: u32) -> Option<(char, u32)> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let end = stat.rfind(')')?;
+    let mut fields = stat[end + 1..].split_whitespace();
+    let state = fields.next()?.chars().next()?;
+    let ppid = fields.next()?.parse::<u32>().ok()?;
+    Some((state, ppid))
+}
+
 fn descendants(root: u32) -> Vec<u32> {
     let mut parents: Vec<(u32, u32)> = Vec::new();
     if let Ok(entries) = fs::read_dir("/proc") {
@@ -927,15 +959,7 @@ fn descendants(root: u32) -> Vec<u32> {
             let Ok(pid) = name.parse::<u32>() else {
                 continue;
             };
-            let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
-                continue;
-            };
-            let Some(end) = stat.rfind(')') else {
-                continue;
-            };
-            let mut fields = stat[end + 1..].split_whitespace();
-            let _state = fields.next();
-            let Some(ppid) = fields.next().and_then(|value| value.parse::<u32>().ok()) else {
+            let Some((_, ppid)) = stat_fields(pid) else {
                 continue;
             };
             parents.push((pid, ppid));
@@ -949,6 +973,45 @@ fn descendants(root: u32) -> Vec<u32> {
                 found.push(pid);
                 stack.push(pid);
             }
+        }
+    }
+    found
+}
+
+fn live_scope_pids(unit: &str) -> Vec<u32> {
+    let me = std::process::id();
+    let mut found = Vec::new();
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return found;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let Ok(pid) = name.parse::<u32>() else {
+            continue;
+        };
+        if pid == me {
+            continue;
+        }
+        let Some((state, _)) = stat_fields(pid) else {
+            continue;
+        };
+        if state == 'Z' || state == 'X' {
+            continue;
+        }
+        let Ok(cgroup) = fs::read_to_string(format!("/proc/{pid}/cgroup")) else {
+            continue;
+        };
+        let inside = cgroup.lines().any(|line| {
+            let Some((_, path)) = line.rsplit_once(':') else {
+                return false;
+            };
+            path.split('/').any(|part| part == unit)
+        });
+        if inside {
+            found.push(pid);
         }
     }
     found
@@ -971,6 +1034,48 @@ fn kill_tree(root: u32) -> Result<(), SandboxUnavailable> {
         send_sigkill(child)?;
     }
     send_sigkill(root)
+}
+
+fn kill_scope_blocking(unit: &str) -> Result<(), SandboxUnavailable> {
+    for _ in 0..4 {
+        let pids = live_scope_pids(unit);
+        if pids.is_empty() {
+            return Ok(());
+        }
+        for pid in pids {
+            send_sigkill(pid)?;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    if live_scope_pids(unit).is_empty() {
+        Ok(())
+    } else {
+        Err(SandboxUnavailable::new(
+            format!("processes of {unit} still running"),
+            "",
+        ))
+    }
+}
+
+async fn kill_scope_async(unit: &str) -> Result<(), SandboxUnavailable> {
+    for _ in 0..5 {
+        let pids = live_scope_pids(unit);
+        if pids.is_empty() {
+            return Ok(());
+        }
+        for pid in pids {
+            send_sigkill(pid)?;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    if live_scope_pids(unit).is_empty() {
+        Ok(())
+    } else {
+        Err(SandboxUnavailable::new(
+            format!("processes of {unit} still running"),
+            "",
+        ))
+    }
 }
 
 async fn kill_tree_async(
@@ -1001,6 +1106,20 @@ pub async fn stop(
     unit: &str,
     process: &mut tokio::process::Child,
 ) -> Result<(), SandboxUnavailable> {
+    stop_with(unit, process, true).await
+}
+
+async fn stop_with(
+    unit: &str,
+    process: &mut tokio::process::Child,
+    manage_scope: bool,
+) -> Result<(), SandboxUnavailable> {
+    if !manage_scope {
+        if matches!(process.try_wait(), Ok(Some(_))) {
+            return Ok(());
+        }
+        return kill_tree_async(process).await;
+    }
     let deadline = Instant::now() + Duration::from_secs(10);
     let retry_end = Instant::now() + Duration::from_millis(500);
     let mut scope_killed = false;
@@ -1034,7 +1153,25 @@ pub async fn stop(
     }
     let mut exited = matches!(process.try_wait(), Ok(Some(_)));
     let mut cleanup_error: Option<SandboxUnavailable> = None;
-    if !exited {
+    if manager_unreachable {
+        if let Err(error) = kill_scope_async(unit).await {
+            cleanup_error = Some(error);
+        }
+        if !exited {
+            if let Err(error) = kill_tree_async(process).await {
+                if cleanup_error.is_none() {
+                    cleanup_error = Some(error);
+                }
+            } else {
+                exited = true;
+            }
+        }
+        if let Err(error) = kill_scope_async(unit).await {
+            if cleanup_error.is_none() {
+                cleanup_error = Some(error);
+            }
+        }
+    } else if !exited {
         if scope_killed {
             match tokio::time::timeout_at(
                 tokio::time::Instant::from_std(deadline),
@@ -1052,12 +1189,20 @@ pub async fn stop(
                     } else {
                         exited = true;
                     }
+                    if let Err(error) = kill_scope_async(unit).await {
+                        if cleanup_error.is_none() {
+                            cleanup_error = Some(error);
+                        }
+                    }
                 }
             }
         } else if let Err(error) = kill_tree_async(process).await {
             cleanup_error = Some(error);
         } else {
             exited = true;
+            if let Err(error) = kill_scope_async(unit).await {
+                cleanup_error = Some(error);
+            }
         }
     }
     if !manager_unreachable {
@@ -1066,6 +1211,7 @@ pub async fn stop(
             Ok(code) => match load_state(unit).await {
                 Ok(state) if state == "not-found" => {}
                 Ok(state) => {
+                    let _ = kill_scope_async(unit).await;
                     if cleanup_error.is_none() {
                         cleanup_error = Some(SandboxUnavailable::new(
                             format!(
@@ -1076,12 +1222,14 @@ pub async fn stop(
                     }
                 }
                 Err(error) => {
+                    let _ = kill_scope_async(unit).await;
                     if !exited && cleanup_error.is_none() {
                         cleanup_error = Some(error);
                     }
                 }
             },
             Err(error) => {
+                let _ = kill_scope_async(unit).await;
                 if !exited && cleanup_error.is_none() {
                     cleanup_error = Some(error);
                 }

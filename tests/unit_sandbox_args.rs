@@ -175,52 +175,109 @@ fn test_command_line_arguments_match_the_reference() {
             })
             .collect();
         let name = fixture.name.clone();
-        assert_eq!(
-            without_host_specific(normalized),
-            without_host_specific(fixture.expected_argv),
-            "arguments differ for {name}"
-        );
+        let expected = expected_for_host(fixture.expected_argv, &sandbox, &root_text);
+        assert_eq!(normalized, expected, "arguments differ for {name}");
     }
 }
 
-fn is_host_specific(args: &[String], index: usize) -> bool {
+fn is_java_mount(args: &[String], index: usize) -> bool {
     if index + 2 >= args.len() {
         return false;
     }
     let flag = &args[index];
     let source = &args[index + 1];
     let target = &args[index + 2];
-    if flag == "--ro-bind-try"
+    flag == "--ro-bind-try"
         && source == target
         && source.starts_with("/etc/java-")
         && source.ends_with("-openjdk")
-    {
-        return true;
-    }
-    if flag == "--ro-bind" {
-        let certificate = source.ends_with("/packages/registries.pem")
-            || source.ends_with("/packages/cacerts");
-        let trusted = target == "/etc/ssl/certs/ca-certificates.crt"
-            || target == "/etc/ssl/certs/java/cacerts";
-        if certificate && trusted {
-            return true;
-        }
-    }
-    false
 }
 
-fn without_host_specific(args: Vec<String>) -> Vec<String> {
-    let mut kept = Vec::with_capacity(args.len());
+fn is_certificate_mount(args: &[String], index: usize) -> bool {
+    if index + 2 >= args.len() {
+        return false;
+    }
+    let flag = &args[index];
+    let source = &args[index + 1];
+    let target = &args[index + 2];
+    let certificate = source.ends_with("/packages/registries.pem")
+        || source.ends_with("/packages/cacerts");
+    let trusted = target == "/etc/ssl/certs/ca-certificates.crt"
+        || target == "/etc/ssl/certs/java/cacerts";
+    flag == "--ro-bind" && certificate && trusted
+}
+
+fn current_java_args() -> Vec<String> {
+    let mut found = Vec::new();
+    let Ok(entries) = fs::read_dir("/etc") else {
+        return found;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if let Some(middle) = name.strip_prefix("java-") {
+            if middle.strip_suffix("-openjdk").is_some() {
+                found.extend([
+                    "--ro-bind-try".to_string(),
+                    format!("/etc/{name}"),
+                    format!("/etc/{name}"),
+                ]);
+            }
+        }
+    }
+    found
+}
+
+fn expected_for_host(
+    recorded: Vec<String>,
+    box_: &Sandbox,
+    root_text: &str,
+) -> Vec<String> {
+    let mut args = Vec::with_capacity(recorded.len());
     let mut index = 0;
-    while index < args.len() {
-        if is_host_specific(&args, index) {
+    while index < recorded.len() {
+        if is_java_mount(&recorded, index) || is_certificate_mount(&recorded, index) {
             index += 3;
         } else {
-            kept.push(args[index].clone());
+            args.push(recorded[index].clone());
             index += 1;
         }
     }
-    kept
+    let java = current_java_args();
+    if !java.is_empty() {
+        let anchor = (0..args.len().saturating_sub(2))
+            .find(|&at| {
+                args[at] == "--ro-bind-try"
+                    && args[at + 1] == "/etc/ssl/certs"
+                    && args[at + 2] == "/etc/ssl/certs"
+            })
+            .map(|at| at + 3)
+            .expect("fixture has the ssl/certs mount");
+        args.splice(anchor..anchor, java);
+    }
+    if let Some(packages) = &box_.packages {
+        let mut certificates = Vec::new();
+        for (target, name) in [
+            ("/etc/ssl/certs/ca-certificates.crt", "registries.pem"),
+            ("/etc/ssl/certs/java/cacerts", "cacerts"),
+        ] {
+            let source = packages.join(name);
+            if Path::new(target).exists() && source.exists() {
+                certificates.extend([
+                    "--ro-bind".to_string(),
+                    source.to_string_lossy().replace(root_text, "{TMP}"),
+                    target.to_string(),
+                ]);
+            }
+        }
+        if !certificates.is_empty() {
+            let at = args
+                .iter()
+                .position(|arg| arg == "/opt/council/maven.xml")
+                .expect("fixture has maven.xml mount");
+            args.splice(at + 1..at + 1, certificates);
+        }
+    }
+    args
 }
 
 #[test]
