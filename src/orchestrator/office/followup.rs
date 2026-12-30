@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::ffi::CStr;
 use std::future::Future;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use serde_json::json;
@@ -25,7 +26,7 @@ use crate::orchestrator::states;
 use crate::orchestrator::store::{MAX_REASON, TaskFields};
 use crate::security::writing::{self, ApplyError};
 use crate::validation::review::{parse_verdict, required_review};
-use crate::workspace::Shown;
+use crate::workspace::{Shown, WorkspaceError};
 
 use super::{
     ADVISERS, MISTAKE, OfficeError, Orchestrator, RESCUED, STUCK, WITHOUT_MEMORY,
@@ -134,7 +135,58 @@ impl Orchestrator {
             });
             self.following.borrow_mut().insert(inserted, handle);
         }
+        self.store.finish_jobs()?;
         Ok(())
+    }
+
+    /// Open a writing turn's worktree and bring in finished work before the author continues.
+    pub async fn update_from_integration(
+        &self,
+        job: &Job,
+        task: &Task,
+        agent_id: &str,
+    ) -> Result<(PathBuf, String), OfficeError> {
+        let ws = &self.workspaces;
+        let known = ws.tree(&job.id, &task.id).exists();
+        let path = ws.open(&job.id, &task.id).await?;
+        if !known || ws.is_current(&job.id, &task.id).await? {
+            return Ok((path, String::new()));
+        }
+        let author = self.author(job, Some(agent_id));
+        let (_, _, violations, _) = ws
+            .capture(
+                &job.id,
+                &task.id,
+                &task.contract,
+                |_| "chore: save work in progress".to_string(),
+                author.as_ref(),
+            )
+            .await?;
+        if !violations.is_empty() {
+            // Validation reports these. Refreshing now could overwrite unsaved work.
+            return Ok((path, String::new()));
+        }
+        let conflicts = match ws.refresh(&job.id, &task.id, author.as_ref()).await {
+            Ok(conflicts) => conflicts,
+            Err(WorkspaceError::InTheWay(error)) => {
+                return Ok((
+                    path,
+                    format!("What colleagues finished is missing here. Move or delete what is in its way: {error}"),
+                ));
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let notes = if !conflicts.is_empty() {
+            format!(
+                "Colleagues changed the same lines. Resolve the conflict markers in: {}",
+                conflicts.join(", ")
+            )
+        } else if ws.is_current(&job.id, &task.id).await? {
+            "The files now also contain what colleagues finished in the meantime.".to_string()
+        } else {
+            String::new()
+        };
+        Ok((path, notes))
     }
 
     /// The next step for a task that its agent cannot finish: advice of a senior agent (`finish_advice`), then
@@ -948,6 +1000,9 @@ impl Orchestrator {
         };
         let _guard = lock.lock().await;
         let task = self.store.get(task_id)?;
+        if states::TERMINAL.contains(&task.state) {
+            return Ok(());
+        }
         if let Some(commit) = task.commit.as_deref().filter(|commit| !commit.is_empty()) {
             if !self.workspaces.is_merged(&job.id, commit).await? {
                 let report = self.store.last_validation(task_id)?;
@@ -986,8 +1041,11 @@ impl Orchestrator {
                     )?;
                     return Ok(());
                 }
-                if merge.untested {
-                    let (results, _) = self
+                let validated = report.as_ref().is_some_and(|report| {
+                    report.passed && report.commit.as_deref() == Some(commit)
+                });
+                if merge.untested || !validated {
+                    let (results, violations) = self
                         .gate
                         .check(
                             job,
@@ -999,11 +1057,11 @@ impl Orchestrator {
                         .await?;
                     let failed: Vec<CommandResult> =
                         results.into_iter().filter(|result| !result.passed).collect();
-                    if !failed.is_empty() {
+                    if !violations.is_empty() || !failed.is_empty() {
                         let report = ValidationReport {
                             passed: false,
                             commit: task.commit.clone(),
-                            violations: Vec::new(),
+                            violations,
                             commands: failed,
                             changed_paths: Vec::new(),
                             needs_review: false,
@@ -1021,6 +1079,11 @@ impl Orchestrator {
                         )?;
                         return Ok(());
                     }
+                }
+                // A person may have cancelled or changed the task while checks ran.
+                let current = self.store.get(task_id)?;
+                if current.state != task.state || current.commit != task.commit {
+                    return Ok(());
                 }
                 self.workspaces.advance(&job.id, &merge).await?;
                 let reviewer = review.and_then(|review| review.agent_id.clone());

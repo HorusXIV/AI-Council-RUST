@@ -19,7 +19,7 @@
 //! - `_cancel_all` -> run.rs
 //! - `_sleep` -> run.rs
 //! - `idle` -> mod.rs
-//! - `tick` -> run.rs
+//! - `tick` -> run.rs (job completion is handled by `follow_up` in followup.rs)
 //! - `_move_pull_requests` -> run.rs
 //! - `_for_job` -> run.rs
 //! - `_create_reply_turns` -> mod.rs
@@ -51,7 +51,7 @@
 //! - `_attempt` -> run.rs
 //! - `_heartbeat` -> run.rs
 //! - `_perform` -> run.rs
-//! - `_workspace` -> run.rs
+//! - `_workspace` -> run.rs (writable worktree refresh is `update_from_integration` in followup.rs)
 //! - `_session` -> run.rs
 //! - `_messages_for` -> run.rs
 //! - `_prompt` -> run.rs

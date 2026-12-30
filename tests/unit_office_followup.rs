@@ -11,8 +11,8 @@ use ai_council::adapters::base::{Adapter, Turn};
 use ai_council::config::OrderedMap;
 use ai_council::db::Database;
 use ai_council::models::{
-    parse, DataPolicy, Gauge, Job, Level, Mode, Role, Task, TaskContract, TaskKind, TaskState as S,
-    TurnResult, ValidationReport,
+    parse, DataPolicy, Gauge, Job, JobState, Level, Mode, Role, Task, TaskContract, TaskKind,
+    TaskState as S, TurnResult, ValidationReport,
 };
 use ai_council::orchestrator::office::{AdapterMap, OfficeError, Orchestrator};
 use ai_council::orchestrator::store::{job_from, TaskFields, TaskStore};
@@ -476,6 +476,11 @@ async fn test_a_merge_advances_in_each_mode_and_never_merges_a_commit_twice() {
                 "mode {mode}"
             );
             assert_eq!(f.event_rows("job.merged", &task.id).len(), 1, "mode {mode}");
+
+            f.office.merge(&job, &task.id, None).await.expect("repeat completion");
+            assert_eq!(f.event_rows("job.merged", &task.id).len(), 1);
+            f.office.follow_up().expect("finish jobs");
+            assert_ne!(f.store.job(&job.id).expect("job").state, JobState::Active);
         }
     })
     .await;
@@ -538,6 +543,8 @@ async fn test_merge_with_unseen_integration_work_advances_only_after_passing_che
         assert_eq!(report.commit.as_deref(), Some(commit_b.as_str()));
         assert_eq!(report.commands.len(), 1);
         assert!(!report.commands[0].passed);
+        f.office.follow_up().expect("follow up on blocked job");
+        assert_eq!(f.store.job(&job.id).expect("job").state, JobState::Active);
 
         f.supply.set_exit(0);
         f.store
@@ -557,6 +564,49 @@ async fn test_merge_with_unseen_integration_work_advances_only_after_passing_che
         assert_eq!(f.integration(&job, "a.txt"), "a\n");
         assert_eq!(f.integration(&job, "b.txt"), "b\n");
         assert_eq!(f.event_rows("job.merged", &b.id).len(), 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_missing_required_artifact_blocks_the_merge_even_when_no_command_runs() {
+    local(async {
+        let _serial = serial().await;
+        let f = fixture();
+        let job = f.job("balanced").await;
+        let a = f.add_task(&job, "a", json!({"risk": "low"}));
+        let b = f.add_task(
+            &job,
+            "b",
+            json!({
+                "risk": "low",
+                "required_artifacts": ["app.py"],
+                "validation": [{"run": "check"}]
+            }),
+        );
+        f.start_task(&a, "ada");
+        f.start_task(&b, "ben");
+        let commit = f.commit_task(&job, &b, "b.txt", "b\n").await;
+        let tree = f.office.workspaces.open(&job.id, &a.id).await.expect("open a");
+        fs::remove_file(tree.join("app.py")).expect("delete the required artifact");
+        f.commit_task(&job, &a, "a.txt", "a\n").await;
+        f.office.merge(&job, &a.id, None).await.expect("merge deletion");
+        let head = f.office.workspaces.head(&job.id, None).await.expect("head");
+
+        f.office.merge(&job, &b.id, None).await.expect("check merged tree");
+        let blocked = f.store.get(&b.id).expect("blocked task");
+        assert_eq!(blocked.state, S::Ready);
+        assert_eq!(blocked.attempts, 1);
+        assert!(blocked.reason.starts_with("fails together with finished work: "));
+        let report = f.store.last_validation(&b.id).expect("validation").expect("report");
+        assert!(!report.passed);
+        assert_eq!(report.commit.as_deref(), Some(commit.as_str()));
+        assert!(!report.violations.is_empty());
+        assert!(report.commands.is_empty());
+        assert!(f.supply.calls().is_empty());
+        assert_eq!(f.office.workspaces.head(&job.id, None).await.expect("head"), head);
+        assert!(!f.office.workspaces.tree(&job.id, "integration").join("b.txt").exists());
+        assert!(f.event_rows("job.merged", &b.id).is_empty());
     })
     .await;
 }
@@ -605,6 +655,26 @@ async fn test_a_conflict_sends_the_task_back_in_each_mode() {
                 f.event_rows("job.merged", &b.id).is_empty(),
                 "mode {mode}"
             );
+
+            let tree = f.office.workspaces.tree(&job.id, &b.id);
+            fs::write(tree.join("draft.txt"), "unfinished\n").expect("pending work");
+            let (updated, notes) = f.office
+                .update_from_integration(&job, &after, "ben")
+                .await
+                .expect("refresh the author's worktree");
+            assert_eq!(updated, tree);
+            assert_eq!(
+                notes,
+                "Colleagues changed the same lines. Resolve the conflict markers in: app.py",
+                "mode {mode}"
+            );
+            let conflict = fs::read_to_string(tree.join("app.py")).expect("conflict markers");
+            assert!(conflict.contains("<<<<<<<"));
+            assert!(conflict.contains("x = 2"));
+            assert!(conflict.contains("x = 3"));
+            assert_eq!(fs::read_to_string(tree.join("draft.txt")).expect("draft"), "unfinished\n");
+            assert_eq!(f.integration(&job, "app.py"), "x = 2\n");
+            assert_eq!(f.office.workspaces.head(&job.id, None).await.expect("head"), head);
         }
     })
     .await;
