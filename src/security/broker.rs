@@ -14,6 +14,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
@@ -171,7 +173,6 @@ pub struct Broker {
 type ResponseBody = UnsyncBoxBody<Bytes, std::io::Error>;
 type HttpResponse = Response<ResponseBody>;
 type Monitor = AsyncFd<std::os::unix::net::UnixStream>;
-type Chunk = Result<Bytes, std::io::Error>;
 
 fn build_client(read_timeout: f64) -> reqwest::Client {
     reqwest::Client::builder()
@@ -525,11 +526,7 @@ async fn handle_request(
 ) -> Result<HttpResponse, Infallible> {
     let (parts, mut incoming) = request.into_parts();
     let method = parts.method;
-    let target = parts
-        .uri
-        .path_and_query()
-        .map(|path| path.as_str().to_string())
-        .unwrap_or_else(|| parts.uri.path().to_string());
+    let target = parts.uri.to_string();
     let mut body = Vec::new();
     loop {
         let frame = match tokio::time::timeout(
@@ -633,13 +630,15 @@ async fn handle_request(
     };
 
     let (start_tx, mut start_rx) = oneshot::channel();
-    let (chunk_tx, chunk_rx) = mpsc::channel::<Chunk>(1);
+    let (chunk_tx, chunk_rx) = mpsc::channel::<Bytes>(1);
+    let finished = Arc::new(AtomicBool::new(false));
     let task = tokio::task::spawn_local(forward(
         shared.clone(),
         grant.clone(),
         payload,
         Some(start_tx),
         chunk_tx,
+        finished.clone(),
         forward_cancel.clone(),
     ));
     let outcome = tokio::select! {
@@ -668,6 +667,7 @@ async fn handle_request(
         Some(Ok(Start::Stream { content_type })) => {
             let body = ChannelBody {
                 rx: chunk_rx,
+                finished,
                 cancel: forward_cancel,
                 monitor_cancel,
                 monitor_abort,
@@ -698,7 +698,9 @@ enum Start {
 }
 
 struct ChannelBody {
-    rx: mpsc::Receiver<Chunk>,
+    rx: mpsc::Receiver<Bytes>,
+    /// set only after a complete answer; a channel that closes without it was cut off
+    finished: Arc<AtomicBool>,
     cancel: CancellationToken,
     monitor_cancel: CancellationToken,
     monitor_abort: Option<AbortHandle>,
@@ -723,11 +725,12 @@ impl Body for ChannelBody {
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, std::io::Error>>> {
         match self.rx.poll_recv(cx) {
-            Poll::Ready(Some(Ok(bytes))) => {
-                Poll::Ready(Some(Ok(Frame::data(bytes))))
-            }
-            Poll::Ready(Some(Err(error))) => Poll::Ready(Some(Err(error))),
-            Poll::Ready(None) => Poll::Ready(None),
+            Poll::Ready(Some(bytes)) => Poll::Ready(Some(Ok(Frame::data(bytes)))),
+            Poll::Ready(None) if self.finished.load(Ordering::Acquire) => Poll::Ready(None),
+            Poll::Ready(None) => Poll::Ready(Some(Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "the model service did not finish its answer",
+            )))),
             Poll::Pending => Poll::Pending,
         }
     }
@@ -768,16 +771,16 @@ fn failure(
 }
 
 fn reqwest_error_name(error: &reqwest::Error) -> &'static str {
-    if error.is_connect() {
+    if error.is_connect() && error.is_timeout() {
+        "ConnectTimeout"
+    } else if error.is_connect() {
         "ConnectError"
     } else if error.is_timeout() {
-        "TimeoutError"
-    } else if error.is_redirect() {
-        "TooManyRedirects"
-    } else if error.is_body() {
+        "ReadTimeout"
+    } else if error.is_body() || error.is_decode() {
         "ReadError"
-    } else if error.is_decode() {
-        "DecodingError"
+    } else if error.is_request() {
+        "RemoteProtocolError"
     } else {
         "HTTPError"
     }
@@ -794,13 +797,13 @@ fn retry_after_seconds(value: &str) -> Option<f64> {
     value.parse::<f64>().ok()
 }
 
-async fn abort_chunk(chunk_tx: &mpsc::Sender<Chunk>) {
-    let _ = chunk_tx
-        .send(Err(std::io::Error::new(
-            std::io::ErrorKind::UnexpectedEof,
-            "the model service did not finish its answer",
-        )))
-        .await;
+/// The start of an upstream error. The service may quote the key, so it is removed before the text is cut.
+fn error_text(body: &[u8], api_key: &str) -> String {
+    let mut text = String::from_utf8_lossy(body).into_owned();
+    if !api_key.is_empty() {
+        text = text.replace(api_key, "[API key]");
+    }
+    String::from_utf8_lossy(&text.as_bytes()[..text.len().min(2000)]).into_owned()
 }
 
 async fn forward(
@@ -808,7 +811,8 @@ async fn forward(
     grant: Rc<RefCell<Grant>>,
     payload: Value,
     mut start_tx: Option<oneshot::Sender<Start>>,
-    chunk_tx: mpsc::Sender<Chunk>,
+    chunk_tx: mpsc::Sender<Bytes>,
+    finished: Arc<AtomicBool>,
     cancel: CancellationToken,
 ) {
     let limiter = shared.limiter.clone();
@@ -918,10 +922,7 @@ async fn forward(
                 return;
             }
         };
-        let text = String::from_utf8_lossy(
-            &bytes[..bytes.len().min(2000)],
-        )
-        .into_owned();
+        let text = error_text(&bytes, &shared.api_key);
         if status == 401 || status == 403 {
             {
                 let mut current = grant.borrow_mut();
@@ -981,12 +982,7 @@ async fn forward(
     loop {
         let next = tokio::select! {
             biased;
-            _ = cancel.cancelled() => {
-                if begun {
-                    abort_chunk(&chunk_tx).await;
-                }
-                return;
-            }
+            _ = cancel.cancelled() => return,
             result = response.chunk() => result,
         };
         match next {
@@ -1004,11 +1000,8 @@ async fn forward(
                 meter.borrow_mut().feed(&bytes);
                 let sent = tokio::select! {
                     biased;
-                    _ = cancel.cancelled() => {
-                        abort_chunk(&chunk_tx).await;
-                        return;
-                    }
-                    result = chunk_tx.send(Ok(bytes)) => result,
+                    _ = cancel.cancelled() => return,
+                    result = chunk_tx.send(bytes) => result,
                 };
                 if sent.is_err() {
                     return;
@@ -1030,9 +1023,7 @@ async fn forward(
                 );
                 failure(&shared, &grant, detail, None);
                 meter.borrow_mut().nothing();
-                if begun {
-                    abort_chunk(&chunk_tx).await;
-                } else {
+                if !begun {
                     send_start(
                         &mut start_tx,
                         Start::Reply {
@@ -1079,6 +1070,7 @@ async fn forward(
     }
     drop(usage_guard);
     drop(slot);
+    finished.store(true, Ordering::Release);
     drop(chunk_tx);
 }
 

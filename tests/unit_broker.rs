@@ -667,6 +667,23 @@ office_test!(test_rejected_key_is_not_retried, |office| {
     assert!(!reply.text().contains(KEY));
 });
 
+office_test!(test_upstream_errors_never_quote_the_key, |office| {
+    // The padding puts the key across the places where the text is cut.
+    for (status, padding) in [(400, 0), (400, 1990), (429, 0), (503, 0), (503, 495)] {
+        office.set_answer(move |_| {
+            Plan::text(status, format!("{}{KEY} is wrong", "x".repeat(padding)))
+        });
+        let reply = office.ask(body()).await;
+        assert_eq!(reply.status, status);
+        let combined = format!("{}{}", reply.text(), reply.headers);
+        assert!(
+            !combined.contains("sk-very"),
+            "the key leaked with status {status} and padding {padding}"
+        );
+        assert!(!office.grant.borrow().last_failure.contains(KEY));
+    }
+});
+
 office_test!(test_broken_upstream_stream_is_not_a_complete_answer, |office| {
     let cases = vec![
         (
