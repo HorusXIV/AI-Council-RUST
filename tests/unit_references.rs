@@ -12,7 +12,8 @@ use std::process::Command;
 use std::sync::{LazyLock, Mutex};
 
 use ai_council::references::{
-    MAX_LISTED, ReferenceReader, Taken, check_reference, note, take, take_with_limits,
+    LeftOut, MAX_LISTED, ReferenceError, ReferenceReader, ReferenceRefused, Taken,
+    check_reference, note, take, take_with_limits,
 };
 use nix::sys::stat::Mode;
 use tempfile::TempDir;
@@ -78,6 +79,15 @@ fn expected_taken(name: &str, files: usize, left_out: &[(&str, &str)]) -> Taken 
             .iter()
             .map(|(name, why)| (name.to_string(), why.to_string()))
             .collect(),
+    }
+}
+
+fn assert_refused(error: ReferenceError, needle: &str) {
+    match error {
+        ReferenceError::Refused(ReferenceRefused(message)) => {
+            assert!(message.contains(needle), "{message}")
+        }
+        other => panic!("expected ReferenceRefused, got {other:?}"),
     }
 }
 
@@ -437,6 +447,139 @@ async fn test_a_non_utf8_file_and_folder_without_git_are_reported_as_unprintable
 }
 
 #[tokio::test]
+async fn test_a_tracked_file_replaced_by_a_folder_does_not_copy_untracked_files() {
+    local(async {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = repo(tmp.path());
+        fs::write(repo.join("config"), "old").unwrap();
+        fs::write(repo.join(".gitignore"), "config/passwords.txt\n").unwrap();
+        sh(&repo, &["add", "config", ".gitignore"]);
+        fs::remove_file(repo.join("config")).unwrap();
+        fs::create_dir(repo.join("config")).unwrap();
+        fs::write(repo.join("config/passwords.txt"), "secret").unwrap();
+
+        let taken = take(
+            &[repo],
+            &tmp.path().join("into"),
+            &tmp.path().join("state"),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            taken,
+            vec![expected_taken(
+                "repo",
+                1,
+                &[("config", "no ordinary file")]
+            )]
+        );
+        assert_eq!(
+            copied(&tmp.path().join("into/repo")),
+            files(&[(".gitignore", "config/passwords.txt\n")])
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_a_relative_folder_does_not_copy_state() {
+    struct CwdGuard(PathBuf);
+    impl Drop for CwdGuard {
+        fn drop(&mut self) {
+            let _ = env::set_current_dir(&self.0);
+        }
+    }
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let _guard = CwdGuard(env::current_dir().unwrap());
+    env::set_current_dir(tmp.path()).unwrap();
+    let project = PathBuf::from("project");
+    fs::create_dir_all(project.join("state")).unwrap();
+    fs::write(project.join("a.txt"), "a").unwrap();
+    fs::write(project.join("state/login.txt"), "login").unwrap();
+    let into = tmp.path().join("into");
+    local(async {
+        let taken = take(&[PathBuf::from("project")], &into, &project.join("state"))
+            .await
+            .unwrap();
+        assert_eq!(taken, vec![expected_taken("project", 1, &[])]);
+    })
+    .await;
+    assert_eq!(
+        copied(&into.join("project")),
+        files(&[("a.txt", "a")])
+    );
+}
+
+#[tokio::test]
+async fn test_left_out_keeps_visit_order_in_the_summary() {
+    local(async {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("folder");
+        fs::create_dir_all(folder.join("config")).unwrap();
+        fs::write(folder.join("keep.txt"), "keep").unwrap();
+        fs::write(folder.join("config/.env"), "SECRET=1\n").unwrap();
+        for n in 0..5 {
+            fs::write(folder.join(format!("config.{n}.key")), "key").unwrap();
+        }
+
+        let taken = take(
+            &[folder],
+            &tmp.path().join("into"),
+            &tmp.path().join("state"),
+        )
+        .await
+        .unwrap();
+
+        let item = &taken[0];
+        assert_eq!(
+            item.left_out.keys().map(String::as_str).collect::<Vec<_>>(),
+            vec![
+                "config/.env",
+                "config.0.key",
+                "config.1.key",
+                "config.2.key",
+                "config.3.key",
+                "config.4.key"
+            ]
+        );
+        assert_eq!(
+            item.to_string(),
+            "Reference /references/folder: 1 files. Left out: config/.env (can contain secrets); config.0.key (can contain secrets); config.1.key (can contain secrets); config.2.key (can contain secrets); config.3.key (can contain secrets) and 1 more"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_folder_names_are_casefolded_like_python() {
+    local(async {
+        let tmp = tempfile::tempdir().unwrap();
+        let first = tmp.path().join("Stra\u{df}e");
+        let second = tmp.path().join("STRA\u{1e9e}E");
+        for folder in [&first, &second] {
+            fs::create_dir_all(folder).unwrap();
+            fs::write(folder.join("f.txt"), "x").unwrap();
+        }
+
+        let taken = take(
+            &[first, second],
+            &tmp.path().join("into"),
+            &tmp.path().join("state"),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            taken.iter().map(|item| item.name.as_str()).collect::<Vec<_>>(),
+            vec!["Stra\u{df}e", "STRA\u{1e9e}E-2"]
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn test_left_out_reasons_and_env_example() {
     local(async {
         let tmp = tempfile::tempdir().unwrap();
@@ -601,9 +744,8 @@ async fn test_take_refuses_when_nothing_is_left_to_copy() {
                 &tmp.path().join("state"),
             )
             .await
-            .unwrap_err()
-            .to_string();
-            assert!(error.contains("there is nothing in"), "{error}");
+            .unwrap_err();
+            assert_refused(error, "there is nothing in");
         }
     })
     .await;
@@ -626,9 +768,8 @@ async fn test_take_refuses_too_many_files() {
             1_000_000,
         )
         .await
-        .unwrap_err()
-        .to_string();
-        assert!(error.contains("more than 2 files"), "{error}");
+        .unwrap_err();
+        assert_refused(error, "more than 2 files");
     })
     .await;
 }
@@ -648,9 +789,8 @@ async fn test_take_refuses_too_many_bytes() {
             5,
         )
         .await
-        .unwrap_err()
-        .to_string();
-        assert!(error.contains("more than 0 MB"), "{error}");
+        .unwrap_err();
+        assert_refused(error, "more than 0 MB");
     })
     .await;
 }
@@ -724,7 +864,7 @@ fn test_check_reference_accepts_a_normal_project() {
 
 #[test]
 fn test_taken_str_names_files_and_at_most_five_left_out() {
-    let left_out: BTreeMap<String, String> = (0..7)
+    let left_out: LeftOut = (0..7)
         .map(|n| (format!("f{n}.txt"), format!("reason {n}")))
         .collect();
     let shown =
@@ -746,7 +886,7 @@ fn test_taken_str_without_left_out_names_only_the_file_count() {
         Taken {
             name: "lib".to_string(),
             files: 3,
-            left_out: BTreeMap::new(),
+            left_out: LeftOut::new(),
         }
         .to_string(),
         "Reference /references/lib: 3 files"
