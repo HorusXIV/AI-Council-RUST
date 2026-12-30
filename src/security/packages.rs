@@ -23,7 +23,7 @@ use hyper::body::{Body as HyperBody, Frame, Incoming};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Request, Response};
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use rcgen::{
     BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa,
     KeyPair, KeyUsagePurpose, SanType,
@@ -183,6 +183,7 @@ impl ReqwestTransport {
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
+            .user_agent(concat!("ai-council/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs_f64(CONNECT_TIMEOUT))
             .read_timeout(Duration::from_secs_f64(IDLE_TIMEOUT))
             .build()
@@ -205,6 +206,8 @@ impl Transport for ReqwestTransport {
             .map_err(|error| TransportError::new(error.to_string()))?;
         let mut builder = self.client.request(method, &request.url);
         for (name, value) in request.headers.items() {
+            let value = reqwest::header::HeaderValue::from_bytes(&header_bytes(value))
+                .map_err(|error| TransportError::new(error.to_string()))?;
             builder = builder.header(name, value);
         }
         let answer = builder
@@ -214,7 +217,7 @@ impl Transport for ReqwestTransport {
         let status = answer.status().as_u16();
         let mut headers = Headers::new();
         for (name, value) in answer.headers() {
-            let value = String::from_utf8_lossy(value.as_bytes());
+            let value = latin1(value.as_bytes());
             headers.append(name.as_str(), &value);
         }
         let body = answer
@@ -520,9 +523,11 @@ async fn serve_plain(stream: UnixStream, state: WayState) {
         async move { handle_request(request, state, host).await }
     });
     let io = TokioIo::new(SanitizingIo::new(stream));
-    let connection = http1::Builder::new()
-        .serve_connection(io, service)
-        .with_upgrades();
+    let mut builder = http1::Builder::new();
+    builder
+        .timer(TokioTimer::new())
+        .header_read_timeout(Duration::from_secs_f64(IDLE_TIMEOUT));
+    let connection = builder.serve_connection(io, service).with_upgrades();
     let _ = connection.await;
 }
 
@@ -538,7 +543,11 @@ async fn serve_tls(
         let host = host.clone();
         async move { handle_request(request, state, host).await }
     });
-    let _ = http1::Builder::new().serve_connection(io, service).await;
+    let mut builder = http1::Builder::new();
+    builder
+        .timer(TokioTimer::new())
+        .header_read_timeout(Duration::from_secs_f64(IDLE_TIMEOUT));
+    let _ = builder.serve_connection(io, service).await;
 }
 
 struct ProxyBody {
@@ -610,7 +619,7 @@ fn response_from(status: u16, headers: &Headers, body: Body) -> Response<ProxyBo
     let mut builder = Response::builder().status(status);
     for (name, value) in headers.items() {
         let name = hyper::header::HeaderName::from_bytes(name.as_bytes());
-        let value = hyper::header::HeaderValue::from_bytes(value.as_bytes());
+        let value = hyper::header::HeaderValue::from_bytes(&header_bytes(value));
         if let (Ok(name), Ok(value)) = (name, value) {
             builder = builder.header(name, value);
         }
@@ -634,13 +643,27 @@ fn request_has_body(request: &Request<Incoming>) -> bool {
     }
 }
 
+fn latin1(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| *byte as char).collect()
+}
+
+fn header_bytes(value: &str) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(value.len());
+    for character in value.chars() {
+        if (character as u32) <= 0xFF {
+            bytes.push(character as u8);
+        } else {
+            let mut encoded = [0u8; 4];
+            bytes.extend_from_slice(character.encode_utf8(&mut encoded).as_bytes());
+        }
+    }
+    bytes
+}
+
 fn asked_headers(request: &Request<Incoming>) -> Headers {
     let mut incoming = HashMap::new();
     for (name, value) in request.headers() {
-        incoming.insert(
-            name.as_str().to_ascii_lowercase(),
-            String::from_utf8_lossy(value.as_bytes()).into_owned(),
-        );
+        incoming.insert(name.as_str().to_ascii_lowercase(), latin1(value.as_bytes()));
     }
     let mut asked = Headers::new();
     let identity = incoming
@@ -648,8 +671,13 @@ fn asked_headers(request: &Request<Incoming>) -> Headers {
         .cloned()
         .unwrap_or_else(|| "identity".to_string());
     asked.append("accept-encoding", &identity);
+    let accept = incoming
+        .get("accept")
+        .cloned()
+        .unwrap_or_else(|| "*/*".to_string());
+    asked.append("accept", &accept);
     for name in ASKED {
-        if *name == "accept-encoding" {
+        if *name == "accept-encoding" || *name == "accept" {
             continue;
         }
         if let Some(value) = incoming.get(*name) {
@@ -745,9 +773,10 @@ async fn handle_request(
         return Ok(refusal(&state.hosts, "a download has no body"));
     }
     let url = format!("https://{at}{path}");
-    if let Err(error) = reqwest::Url::parse(&url) {
-        return Ok(refusal(&state.hosts, error));
-    }
+    let url = match reqwest::Url::parse(&url) {
+        Ok(parsed) => parsed.to_string(),
+        Err(error) => return Ok(refusal(&state.hosts, error)),
+    };
     let asked = asked_headers(&request);
     let wanted = HttpRequest {
         method: method.clone(),
@@ -771,7 +800,7 @@ async fn handle_request(
     let mut headers = Headers::new();
     for name in ANSWERED {
         if let Some(value) = answer.headers.get(name) {
-            headers.append(name, value);
+            headers.append(name, &value);
         }
     }
     let body: Body = if method == "GET" {

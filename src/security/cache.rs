@@ -53,11 +53,19 @@ impl Headers {
         Self { items: Vec::new() }
     }
 
-    pub fn get(&self, name: &str) -> Option<&str> {
-        self.items
+    pub fn get(&self, name: &str) -> Option<String> {
+        let mut found = self
+            .items
             .iter()
-            .find(|(key, _)| key.eq_ignore_ascii_case(name))
-            .map(|(_, value)| value.as_str())
+            .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str());
+        let first = found.next()?;
+        let mut joined = first.to_string();
+        for value in found {
+            joined.push_str(", ");
+            joined.push_str(value);
+        }
+        Some(joined)
     }
 
     pub fn contains(&self, name: &str) -> bool {
@@ -148,12 +156,12 @@ struct Kept {
 
 impl Kept {
     fn lasts(&self) -> u64 {
-        let said = self.headers.get("cache-control").unwrap_or("");
+        let said = self.headers.get("cache-control").unwrap_or_default();
         if said.contains("no-cache") {
             return 0;
         }
         MAX_AGE
-            .captures(said)
+            .captures(&said)
             .and_then(|found| found.get(1))
             .map(|value| value.as_str().parse::<u64>().unwrap_or(u64::MAX))
             .unwrap_or(0)
@@ -247,16 +255,16 @@ impl Transport for Cache {
         request: HttpRequest,
     ) -> Result<HttpResponse, TransportError> {
         let wanted = &request.headers;
-        let control = wanted.get("cache-control").unwrap_or("");
-        let insists = INSISTS.is_match(control);
+        let control = wanted.get("cache-control").unwrap_or_default();
+        let insists = INSISTS.is_match(&control);
         if request.method != "GET" || insists || SPECIAL.iter().any(|name| wanted.contains(name)) {
             return self.behind.handle_async_request(request).await;
         }
         let same = format!(
             "{}\n{}\n{}",
             request.url,
-            wanted.get("accept").unwrap_or(""),
-            wanted.get("accept-encoding").unwrap_or("")
+            wanted.get("accept").as_deref().unwrap_or(""),
+            wanted.get("accept-encoding").as_deref().unwrap_or("")
         );
         let key = sha256_hex(same.as_bytes());
         let kept = self.find(&key);
@@ -324,6 +332,8 @@ struct Keeping {
     behind: Body,
     path: PathBuf,
     file: Option<File>,
+    expected: Option<u64>,
+    received: u64,
 }
 
 impl Keeping {
@@ -338,7 +348,10 @@ impl Keeping {
                 .open(&path)
                 .ok();
         }
-        Self {
+        let expected = headers
+            .get("content-length")
+            .and_then(|value| value.trim().parse::<u64>().ok());
+        let mut keeping = Self {
             folder: folder.to_path_buf(),
             clock,
             key,
@@ -346,6 +359,24 @@ impl Keeping {
             behind,
             path,
             file,
+            expected,
+            received: 0,
+        };
+        if keeping.expected == Some(0) {
+            keeping.finish();
+        }
+        keeping
+    }
+
+    fn finish(&mut self) {
+        if let Some(file) = self.file.take() {
+            drop(file);
+            let name = self
+                .path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            save(&self.folder, &self.key, &self.headers, &name, &self.clock);
         }
     }
 
@@ -369,6 +400,11 @@ impl Stream for Keeping {
                 };
                 if failed {
                     self.give_up();
+                } else if self.file.is_some() {
+                    self.received += part.len() as u64;
+                    if self.expected == Some(self.received) {
+                        self.finish();
+                    }
                 }
                 Poll::Ready(Some(Ok(part)))
             }
@@ -377,14 +413,13 @@ impl Stream for Keeping {
                 Poll::Ready(Some(Err(error)))
             }
             Poll::Ready(None) => {
-                if let Some(file) = self.file.take() {
-                    drop(file);
-                    let name = self
-                        .path
-                        .file_name()
-                        .map(|name| name.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                    save(&self.folder, &self.key, &self.headers, &name, &self.clock);
+                if self
+                    .expected
+                    .is_some_and(|expected| expected != self.received)
+                {
+                    self.give_up();
+                } else {
+                    self.finish();
                 }
                 Poll::Ready(None)
             }
@@ -418,7 +453,7 @@ fn if_changed(request: &HttpRequest, kept: &Kept) -> HttpRequest {
     let mut headers = request.headers.clone();
     for (has, asks) in CONDITIONS {
         if let Some(value) = kept.headers.get(has) {
-            headers.insert(asks, value);
+            headers.insert(asks, &value);
         }
     }
     HttpRequest {

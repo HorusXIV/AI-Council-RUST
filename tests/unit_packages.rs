@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -203,6 +204,7 @@ async fn read_until(
     }
 }
 
+#[derive(Debug)]
 struct Talked {
     answers: Vec<Vec<u8>>,
     unreachable: HashSet<String>,
@@ -215,12 +217,23 @@ async fn talk(
     tunnel: Option<&str>,
     name: Option<&str>,
 ) -> Result<Talked, String> {
+    talk_kept(registry, requests, tunnel, name, None).await
+}
+
+#[allow(deprecated)]
+async fn talk_kept(
+    registry: &Rc<Registry>,
+    requests: &[String],
+    tunnel: Option<&str>,
+    name: Option<&str>,
+    kept: Option<&Path>,
+) -> Result<Talked, String> {
     let packages = Packages::new(
         hosts(),
         Some(Rc::new(TestTransport {
             registry: registry.clone(),
         })),
-        None,
+        kept.map(Path::to_path_buf),
     );
     let way = packages.way().await.map_err(|error| error.to_string())?;
     let folder = way.folder.clone().expect("way folder");
@@ -388,8 +401,15 @@ async fn test_the_certificate_is_only_for_registries() {
     LocalSet::new()
         .run_until(async {
             let registry = Registry::plain();
-            let talked = talk(&registry, &[], Some("pypi.org:443"), Some("evil.example")).await;
-            assert!(talked.is_err());
+            let error = talk(&registry, &[], Some("pypi.org:443"), Some("evil.example"))
+                .await
+                .expect_err("the certificate must be refused for another name");
+            let lower = error.to_lowercase();
+            assert!(
+                lower.contains("certificate") || lower.contains("name"),
+                "unexpected error: {error}"
+            );
+            assert!(registry.asked().is_empty());
         })
         .await;
 }
@@ -599,6 +619,102 @@ async fn test_switched_off() {
             let packages = Packages::new(Registries::default(), None, None);
             let way = packages.way().await.unwrap();
             assert!(way.folder.is_none());
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn test_a_download_with_a_length_is_kept_through_the_proxy() {
+    LocalSet::new()
+        .run_until(async {
+            let registry = Registry::new(
+                200,
+                &[("content-length", "4"), ("cache-control", "max-age=600")],
+                false,
+            );
+            let temp = tempfile::tempdir().unwrap();
+            let kept = temp.path().join("packages");
+            let request = get("http://pypi.org/a.whl");
+            for _ in 0..2 {
+                let talked = talk_kept(&registry, &[request.clone()], None, None, Some(&kept))
+                    .await
+                    .unwrap();
+                assert!(talked.answers[0].starts_with(b"HTTP/1.1 200 "));
+                assert!(talked.answers[0].ends_with(b"tool"));
+            }
+            assert_eq!(registry.asked().len(), 1);
+            let names: Vec<String> = fs::read_dir(&kept)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(
+                names.iter().filter(|name| name.ends_with(".json")).count(),
+                1
+            );
+            assert_eq!(
+                names.iter().filter(|name| name.ends_with(".body")).count(),
+                1
+            );
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn test_a_request_without_accept_has_the_default_key() {
+    LocalSet::new()
+        .run_until(async {
+            let registry = Registry::new(
+                200,
+                &[("content-length", "4"), ("cache-control", "max-age=600")],
+                false,
+            );
+            let temp = tempfile::tempdir().unwrap();
+            let kept = temp.path().join("packages");
+            let default = get("http://pypi.org/a.whl");
+            let explicit = get_with("http://pypi.org/a.whl", &["Accept: */*"]);
+            talk_kept(&registry, &[default], None, None, Some(&kept))
+                .await
+                .unwrap();
+            let talked = talk_kept(&registry, &[explicit], None, None, Some(&kept))
+                .await
+                .unwrap();
+            assert!(talked.answers[0].ends_with(b"tool"));
+            assert_eq!(registry.asked().len(), 1);
+            let asked = registry.asked();
+            assert_eq!(
+                asked[0].headers.get("accept").map(String::as_str),
+                Some("*/*")
+            );
+            assert_eq!(
+                asked[0].headers.get("accept-encoding").map(String::as_str),
+                Some("identity")
+            );
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn test_a_url_is_normalised_for_the_cache() {
+    LocalSet::new()
+        .run_until(async {
+            let registry = Registry::new(
+                200,
+                &[("content-length", "4"), ("cache-control", "max-age=600")],
+                false,
+            );
+            let temp = tempfile::tempdir().unwrap();
+            let kept = temp.path().join("packages");
+            let plain = get("http://pypi.org/a.whl");
+            let dotted = get("http://pypi.org/dir/../a.whl");
+            talk_kept(&registry, &[plain], None, None, Some(&kept))
+                .await
+                .unwrap();
+            let talked = talk_kept(&registry, &[dotted], None, None, Some(&kept))
+                .await
+                .unwrap();
+            assert!(talked.answers[0].ends_with(b"tool"));
+            assert_eq!(registry.asked().len(), 1);
+            assert_eq!(registry.asked()[0].url, "https://pypi.org/a.whl");
         })
         .await;
 }

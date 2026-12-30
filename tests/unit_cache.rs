@@ -9,8 +9,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
 
 use ai_council::security::cache::{
-    Cache, Clock, Headers, HttpRequest, HttpResponse, Transport, TransportError, sweep,
+    Cache, Clock, HttpRequest, HttpResponse, Transport, TransportError, sweep,
 };
+use ai_council::security::packages::ReqwestTransport;
 use async_trait::async_trait;
 use futures_util::StreamExt;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -34,6 +35,7 @@ struct State {
     broken: bool,
     slow: bool,
     asked: Vec<Asked>,
+    raw: Vec<String>,
     log: Option<Arc<Mutex<Vec<String>>>>,
 }
 
@@ -65,6 +67,7 @@ impl Registry {
             broken: false,
             slow: false,
             asked: Vec::new(),
+            raw: Vec::new(),
             log: None,
         }));
         let listener = TcpListener::bind("127.0.0.1:0")
@@ -120,6 +123,10 @@ impl Registry {
     fn asked(&self) -> Vec<Asked> {
         self.state.lock().unwrap().asked.clone()
     }
+
+    fn raw(&self) -> Vec<String> {
+        self.state.lock().unwrap().raw.clone()
+    }
 }
 
 fn reason(status: u16) -> &'static str {
@@ -150,7 +157,10 @@ async fn serve(mut stream: TcpStream, state: Arc<Mutex<State>>) {
         }
     }
     let (status, headers, parts, away, broken, slow, log) = {
-        let state = state.lock().unwrap();
+        let mut state = state.lock().unwrap();
+        state
+            .raw
+            .push(String::from_utf8_lossy(&buffer).into_owned());
         (
             state.status,
             state.headers.clone(),
@@ -196,18 +206,16 @@ async fn serve(mut stream: TcpStream, state: Arc<Mutex<State>>) {
 }
 
 struct LocalTransport {
-    client: reqwest::Client,
+    inner: ReqwestTransport,
     registry: Registry,
 }
 
 impl LocalTransport {
     fn new(registry: Registry) -> Self {
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .no_proxy()
-            .build()
-            .expect("build local client");
-        Self { client, registry }
+        Self {
+            inner: ReqwestTransport::new().expect("build local transport"),
+            registry,
+        }
     }
 }
 
@@ -235,32 +243,8 @@ impl Transport for LocalTransport {
             path.push('?');
             path.push_str(query);
         }
-        let method = reqwest::Method::from_bytes(request.method.as_bytes())
-            .map_err(|error| TransportError::new(error.to_string()))?;
-        let mut builder = self
-            .client
-            .request(method, format!("{}{}", self.registry.base, path));
-        for (name, value) in request.headers.items() {
-            builder = builder.header(name, value);
-        }
-        let answer = builder
-            .send()
-            .await
-            .map_err(|error| TransportError::new(error.to_string()))?;
-        let status = answer.status().as_u16();
-        let mut headers = Headers::new();
-        for (name, value) in answer.headers() {
-            let value = String::from_utf8_lossy(value.as_bytes());
-            headers.append(name.as_str(), &value);
-        }
-        let body = answer
-            .bytes_stream()
-            .map(|result| result.map_err(|error| TransportError::new(error.to_string())));
-        Ok(HttpResponse {
-            status,
-            headers,
-            body: Box::pin(body),
-        })
+        request.url = format!("{}{}", self.registry.base, path);
+        self.inner.handle_async_request(request).await
     }
 }
 
@@ -849,4 +833,64 @@ async fn test_sweeping_leaves_an_old_file_that_is_still_used() {
     assert_eq!(sweep(&folder, clock.now() - 500.0), 0);
     assert_eq!(get(&registry, &folder, &clock, &[]).await.body, b"tool");
     assert_eq!(registry.asked().len(), 1);
+}
+
+#[tokio::test]
+async fn test_repeated_headers_are_joined() {
+    let registry = Registry::new(
+        &[b"to", b"ol"],
+        200,
+        &[
+            ("cache_control", "max-age=600"),
+            ("cache_control", "no-store"),
+        ],
+    )
+    .await;
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join("cache");
+    let clock = TestClock::new();
+    let answer = get(&registry, &folder, &clock, &[]).await;
+    assert_eq!(answer.body, b"tool");
+    assert!(files(&folder).is_empty());
+}
+
+#[tokio::test]
+async fn test_the_transport_does_not_follow_redirects() {
+    let registry = Registry::new(&[b"to", b"ol"], 302, &[("location", "/elsewhere")]).await;
+    let transport = ReqwestTransport::new().expect("transport");
+    let answer = transport
+        .handle_async_request(HttpRequest::new("GET", format!("{}/a", registry.base)))
+        .await
+        .expect("answer");
+    assert_eq!(answer.status, 302);
+    assert_eq!(
+        answer.headers.get("location").as_deref(),
+        Some("/elsewhere")
+    );
+    let raw = registry.raw();
+    assert_eq!(raw.len(), 1);
+    let lower = raw[0].to_lowercase();
+    assert!(lower.contains(&format!(
+        "user-agent: ai-council/{}",
+        env!("CARGO_PKG_VERSION")
+    )));
+}
+
+#[tokio::test]
+async fn test_the_transport_reports_a_short_body() {
+    let registry = Registry::new(&[b"to", b"ol"], 200, &[]).await;
+    registry.set_broken(true);
+    let transport = ReqwestTransport::new().expect("transport");
+    let mut answer = transport
+        .handle_async_request(HttpRequest::new("GET", format!("{}/a", registry.base)))
+        .await
+        .expect("headers");
+    let mut failed = false;
+    while let Some(part) = answer.body.next().await {
+        if part.is_err() {
+            failed = true;
+            break;
+        }
+    }
+    assert!(failed);
 }
