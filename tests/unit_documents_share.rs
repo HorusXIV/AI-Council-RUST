@@ -86,6 +86,35 @@ fn test_names_are_only_names() {
 }
 
 #[test]
+fn test_names_taken_in_other_case() {
+    let library = Library::new(":memory:").unwrap();
+    let entry = Entry {
+        number: 1,
+        source: Source::Native,
+        text: "text".to_string(),
+    };
+    for (id, name) in [
+        ("a", "\u{1f88}.pdf"),
+        ("b", "\u{1f00}\u{3b9}.pdf"),
+        ("c", "\u{1c80}.pdf"),
+        ("d", "\u{432}.pdf"),
+    ] {
+        library.add(id, name, std::slice::from_ref(&entry)).unwrap();
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let names = hand_out(&library, &["a", "b", "c", "d"], tmp.path()).unwrap();
+    assert_eq!(
+        names,
+        [
+            "\u{1f88}.txt",
+            "\u{1f00}\u{3b9}-2.txt",
+            "\u{1c80}.txt",
+            "\u{432}-2.txt"
+        ]
+    );
+}
+
+#[test]
 fn test_all_or_nothing() {
     let library = make_library();
     let tmp = tempfile::tempdir().unwrap();
