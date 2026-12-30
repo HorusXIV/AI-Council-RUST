@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::future::Future;
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -1492,7 +1493,7 @@ async fn test_a_cancelled_task_waits_for_its_git() {
         ensure_person();
         let tmp = tempfile::tempdir().unwrap();
         let source = make_source(tmp.path()).await;
-        let ws = make_ws(tmp.path(), &source).await;
+        let mut ws = make_ws(tmp.path(), &source).await;
         let root = ws.root.clone();
         let timed = tokio::time::timeout(
             Duration::from_millis(100),
@@ -1505,12 +1506,61 @@ async fn test_a_cancelled_task_waits_for_its_git() {
         )
         .await;
         assert!(timed.is_err());
+
+        let tree = ws.open("j", "t").await.unwrap();
+        fs::write(tree.join("app.py"), "x = 2\n").unwrap();
+        let slow_root = root.clone();
+        ws.git_hook = Some(hook(move |args, cwd, ok, author| {
+            if args.first().and_then(|arg| arg.to_str()) == Some("write-tree") {
+                let slow_root = slow_root.clone();
+                Box::pin(async move {
+                    git_raw_command(
+                        &[
+                            "-c",
+                            "alias.slow=!sleep 0.4; touch lock-done",
+                            "slow",
+                        ],
+                        &slow_root,
+                        None,
+                        None,
+                    )
+                    .await?;
+                    real_future(args, cwd, ok, author).await
+                })
+            } else {
+                real_hook(args, cwd, ok, author)
+            }
+        }));
+        let timed = tokio::time::timeout(
+            Duration::from_millis(100),
+            ws.capture("j", "t", &contract(), |_| "m".to_string(), None),
+        )
+        .await;
+        assert!(timed.is_err());
+        let blocked = tokio::time::timeout(
+            Duration::from_millis(50),
+            ws.open("j", "another"),
+        )
+        .await;
+        assert!(
+            blocked.is_err(),
+            "the job lock stays held until a started git command ends"
+        );
+        assert!(!root.join("lock-done").exists());
         let mut waited = 0;
-        while !root.join("done").exists() && waited < 200 {
+        while (!root.join("lock-done").exists() || !root.join("done").exists()) && waited < 200 {
             tokio::time::sleep(Duration::from_millis(20)).await;
             waited += 1;
         }
         assert!(root.join("done").exists());
+        assert!(root.join("lock-done").exists());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        ws.git_hook = None;
+        let (commit, ..) = ws
+            .capture("j", "t", &contract(), |_| "m".to_string(), None)
+            .await
+            .unwrap();
+        assert!(commit.is_some());
     })
     .await;
 }
@@ -1691,6 +1741,39 @@ async fn test_the_person_is_the_committer_even_if_they_commit_for_others() {
             };
             assert_eq!(shown, format!("{author}|Lea <lea@work>\n"));
         }
+    })
+    .await;
+}
+
+
+#[test]
+fn test_workspaces_root_resolves_parent_segments_through_missing_folders() {
+    let tmp = tempfile::tempdir().unwrap();
+    let expected = fs::canonicalize(tmp.path()).unwrap().join("trees");
+    let ws = Workspaces::new(tmp.path().join("missing/../trees"));
+    assert_eq!(ws.root, expected);
+}
+
+#[tokio::test]
+async fn test_a_non_utf8_path_is_refused_as_unprintable() {
+    local(async {
+        let _serial = serial().await;
+        ensure_person();
+        let tmp = tempfile::tempdir().unwrap();
+        let source = make_source(tmp.path()).await;
+        let ws = make_ws(tmp.path(), &source).await;
+        let tree = ws.open("j", "t").await.unwrap();
+        fs::write(tree.join(OsString::from_vec(b"x\xff.py".to_vec())), "x").unwrap();
+        let (commit, changes, violations, _) = ws
+            .capture("j", "t", &contract(), |_| "m".to_string(), None)
+            .await
+            .unwrap();
+        assert!(commit.is_none());
+        assert_eq!(change_paths(&changes), ["x\u{fffd}.py"]);
+        assert_eq!(violations.len(), 1, "{violations:?}");
+        assert_eq!(violations[0].path, "'x\\udcff.py'");
+        assert_eq!(violations[0].rule, "unprintable characters in the path");
+        assert_eq!(ws.commits("j", &ws.head("j", None).await.unwrap()).await.unwrap(), 0);
     })
     .await;
 }

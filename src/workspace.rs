@@ -13,13 +13,14 @@ use std::path::{Component, Path, PathBuf};
 use std::pin::Pin;
 use std::process::Stdio;
 use std::rc::Rc;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
+use tokio::sync::OwnedMutexGuard;
 
 use crate::compat;
 use crate::models::{Author, TaskContract, Violation};
@@ -161,6 +162,102 @@ fn path_text(bytes: &[u8]) -> String {
     compat::decode_surrogate(bytes)
 }
 
+/// The path as `check_changes` sees it. Python decodes git output with `surrogateescape`;
+/// Rust strings cannot hold those lone surrogates, so stand them in with an unprintable
+/// noncharacter. Valid UTF-8 is left untouched.
+fn check_path_text(bytes: &[u8]) -> String {
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return text.to_string();
+    }
+    let mut out = String::new();
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        match std::str::from_utf8(rest) {
+            Ok(text) => {
+                out.push_str(text);
+                break;
+            }
+            Err(error) => {
+                let valid = error.valid_up_to();
+                out.push_str(std::str::from_utf8(&rest[..valid]).expect("valid prefix"));
+                out.push('\u{fffe}');
+                rest = &rest[valid + 1..];
+            }
+        }
+    }
+    out
+}
+
+enum ReprChar {
+    Valid(char),
+    Surrogate(u8),
+}
+
+fn repr_chars(bytes: &[u8]) -> Vec<ReprChar> {
+    let mut out = Vec::new();
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        match std::str::from_utf8(rest) {
+            Ok(text) => {
+                out.extend(text.chars().map(ReprChar::Valid));
+                break;
+            }
+            Err(error) => {
+                let valid = error.valid_up_to();
+                let prefix = std::str::from_utf8(&rest[..valid]).expect("valid prefix");
+                out.extend(prefix.chars().map(ReprChar::Valid));
+                out.push(ReprChar::Surrogate(rest[valid]));
+                rest = &rest[valid + 1..];
+            }
+        }
+    }
+    out
+}
+
+/// Python's `repr` of a path decoded with `surrogateescape`.
+fn python_path_repr(bytes: &[u8]) -> String {
+    let chars = repr_chars(bytes);
+    let has_single = chars
+        .iter()
+        .any(|item| matches!(item, ReprChar::Valid('\'')));
+    let has_double = chars
+        .iter()
+        .any(|item| matches!(item, ReprChar::Valid('"')));
+    let quote = if has_single && !has_double { '"' } else { '\'' };
+    let mut out = String::new();
+    out.push(quote);
+    for item in chars {
+        match item {
+            ReprChar::Surrogate(byte) => {
+                out.push_str(&format!("\\u{:04x}", 0xdc00 + byte as u32));
+            }
+            ReprChar::Valid(ch) => match ch {
+                '\\' => out.push_str("\\\\"),
+                c if c == quote => {
+                    out.push('\\');
+                    out.push(c);
+                }
+                '\t' => out.push_str("\\t"),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                c if compat::is_printable(c) => out.push(c),
+                c => {
+                    let code = c as u32;
+                    if code <= 0xff {
+                        out.push_str(&format!("\\x{code:02x}"));
+                    } else if code <= 0xffff {
+                        out.push_str(&format!("\\u{code:04x}"));
+                    } else {
+                        out.push_str(&format!("\\U{code:08x}"));
+                    }
+                }
+            },
+        }
+    }
+    out.push(quote);
+    out
+}
+
 fn bytes_of(path: &Path) -> Vec<u8> {
     path.as_os_str().as_bytes().to_vec()
 }
@@ -203,7 +300,7 @@ fn lexical_normalize(path: PathBuf) -> PathBuf {
             }
             Component::CurDir => {}
             Component::ParentDir => {
-                if !rooted && !out.pop() {
+                if !out.pop() && !rooted {
                     out.push("..");
                 }
             }
@@ -253,22 +350,36 @@ fn resolve_path(path: &Path) -> PathBuf {
     }
 }
 
+fn home_dir() -> Option<PathBuf> {
+    if let Some(home) = std::env::var_os("HOME") {
+        return Some(PathBuf::from(home));
+    }
+    nix::unistd::User::from_uid(nix::unistd::getuid())
+        .ok()
+        .flatten()
+        .map(|user| user.dir)
+}
+
+fn append_bytes(base: PathBuf, rest: &[u8]) -> PathBuf {
+    let mut bytes = bytes_of(&base);
+    bytes.extend_from_slice(rest);
+    path_of(bytes)
+}
+
 fn expanduser(path: &Path) -> PathBuf {
     let bytes = path.as_os_str().as_bytes();
     if bytes == b"~" || bytes.starts_with(b"~/") {
-        if let Some(home) = std::env::var_os("HOME") {
+        if let Some(home) = home_dir() {
             if bytes == b"~" {
-                return PathBuf::from(home);
+                return home;
             }
-            return applied_join(PathBuf::from(home), &bytes[2..]);
+            return append_bytes(home, &bytes[1..]);
         }
     } else if bytes.starts_with(b"~") {
         if let Some(slash) = bytes.iter().position(|byte| *byte == b'/') {
             if let Ok(user) = std::str::from_utf8(&bytes[1..slash]) {
                 if let Ok(Some(found)) = nix::unistd::User::from_name(user) {
-                    let mut home = found.dir;
-                    home.push(OsStr::from_bytes(&bytes[slash + 1..]));
-                    return home;
+                    return append_bytes(found.dir, &bytes[slash..]);
                 }
             }
         } else if let Ok(user) = std::str::from_utf8(&bytes[1..]) {
@@ -278,11 +389,6 @@ fn expanduser(path: &Path) -> PathBuf {
         }
     }
     path.to_path_buf()
-}
-
-fn applied_join(mut base: PathBuf, rest: &[u8]) -> PathBuf {
-    base.push(OsStr::from_bytes(rest));
-    base
 }
 
 fn remove_tree_ignore_errors(path: &Path) {
@@ -386,8 +492,41 @@ async fn spawn_git(
     })
 }
 
+type JobLease = Arc<OwnedMutexGuard<()>>;
+
+tokio::task_local! {
+    static JOB_LEASE: JobLease;
+}
+
+fn current_lease() -> Option<JobLease> {
+    JOB_LEASE.try_with(|lease| lease.clone()).ok()
+}
+
+struct KillOnDrop {
+    pid: Option<nix::unistd::Pid>,
+}
+
+impl KillOnDrop {
+    fn disarm(&mut self) {
+        self.pid = None;
+    }
+}
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        if let Some(pid) = self.pid.take() {
+            let _ = nix::sys::signal::killpg(pid, nix::sys::signal::Signal::SIGKILL);
+        }
+    }
+}
+
 async fn communicate(child: Child) -> Result<std::process::Output, GitError> {
-    let handle = tokio::task::spawn_local(async move { child.wait_with_output().await });
+    let lease = current_lease();
+    let handle = tokio::task::spawn_local(async move {
+        let result = child.wait_with_output().await;
+        drop(lease);
+        result
+    });
     match handle.await {
         Ok(Ok(output)) => Ok(output),
         Ok(Err(error)) => Err(GitError(format!("git could not be waited for: {error}"))),
@@ -478,8 +617,11 @@ pub async fn as_person(
         Ok(child) => child,
         Err(error) => return Err(error.into()),
     };
-    let pid = child.id();
+    let pid = child.id().map(|pid| nix::unistd::Pid::from_raw(pid as i32));
+    let mut killer = KillOnDrop { pid };
+    let lease = current_lease();
     let handle = tokio::task::spawn_local(async move {
+        let _lease = lease;
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         let read_stdout = async {
@@ -503,9 +645,9 @@ pub async fn as_person(
     let mut handle = handle;
     let result = match tokio::time::timeout(Duration::from_secs_f64(timeout), &mut handle).await {
         Err(_) => {
-            if let Some(pid) = pid {
+            if let Some(pid) = killer.pid.take() {
                 let _ = nix::sys::signal::killpg(
-                    nix::unistd::Pid::from_raw(pid as i32),
+                    pid,
                     nix::sys::signal::Signal::SIGKILL,
                 );
             }
@@ -515,7 +657,10 @@ pub async fn as_person(
             ))
             .into());
         }
-        Ok(joined) => joined,
+        Ok(joined) => {
+            killer.disarm();
+            joined
+        }
     };
     let (status, out, err) = match result {
         Ok((status, Ok(out), Ok(err))) => (status, out, err),
@@ -622,8 +767,12 @@ struct RawChange {
 
 impl RawChange {
     fn as_change(&self) -> Change {
+        self.as_change_with_path(path_text(&self.path))
+    }
+
+    fn as_change_with_path(&self, path: String) -> Change {
         Change {
-            path: path_text(&self.path),
+            path,
             status: self.status.clone(),
             old_mode: self.old_mode.clone(),
             new_mode: self.new_mode.clone(),
@@ -659,7 +808,7 @@ impl<'a> Place<'a> {
 
 pub struct Workspaces {
     pub root: PathBuf,
-    locks: RefCell<HashMap<String, Rc<tokio::sync::Mutex<()>>>>,
+    locks: RefCell<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Replaces the module-level `git` function in tests.
     pub git_hook: Option<GitHook>,
     /// `MAX_FILE_SIZE` in the reference, which tests may lower.
@@ -679,12 +828,18 @@ impl Workspaces {
         }
     }
 
-    fn lock_for(&self, job_id: &str) -> Rc<tokio::sync::Mutex<()>> {
+    fn lock_for(&self, job_id: &str) -> Arc<tokio::sync::Mutex<()>> {
         self.locks
             .borrow_mut()
             .entry(job_id.to_string())
-            .or_insert_with(|| Rc::new(tokio::sync::Mutex::new(())))
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
             .clone()
+    }
+
+    async fn with_job<F: Future>(&self, job_id: &str, future: F) -> F::Output {
+        let lock = self.lock_for(job_id);
+        let guard = lock.lock_owned().await;
+        JOB_LEASE.scope(Arc::new(guard), future).await
     }
 
     async fn run_git_raw(
@@ -762,59 +917,60 @@ impl Workspaces {
             ))
             .into());
         }
-        let lock = self.lock_for(job_id);
-        let _guard = lock.lock().await;
-        let repo = self.repo(job_id);
-        let integration = self.tree(job_id, "integration");
-        if !integration.exists() {
-            let who = person(&source).await?;
-            remove_tree_ignore_errors(&repo.parent().expect("repo parent"));
-            fs::create_dir_all(repo.parent().expect("repo parent"))
-                .map_err(|error| GitError(format!("could not create the workspace: {error}")))?;
-            let mut clone_args = os_args(&[
-                "clone",
-                "--quiet",
-                "--bare",
-                "--no-hardlinks",
-                "--",
-            ]);
-            clone_args.push(source.as_os_str().to_os_string());
-            clone_args.push(repo.as_os_str().to_os_string());
-            self.run_git_raw(clone_args, &self.root, &[0], None).await?;
-            self.bare_raw(job_id, &os_args(&["remote", "remove", "origin"]), &[0], None)
-                .await?;
-            self.bare_raw(
-                job_id,
-                &os_args(&["config", "user.name", &who.name]),
-                &[0],
-                None,
-            )
-            .await?;
-            self.bare_raw(
-                job_id,
-                &os_args(&["config", "user.email", &who.email]),
-                &[0],
-                None,
-            )
-            .await?;
-            let has_commit = self
-                .bare_raw(
+        self.with_job(job_id, async move {
+            let repo = self.repo(job_id);
+            let integration = self.tree(job_id, "integration");
+            if !integration.exists() {
+                let who = person(&source).await?;
+                remove_tree_ignore_errors(&repo.parent().expect("repo parent"));
+                fs::create_dir_all(repo.parent().expect("repo parent"))
+                    .map_err(|error| GitError(format!("could not create the workspace: {error}")))?;
+                let mut clone_args = os_args(&[
+                    "clone",
+                    "--quiet",
+                    "--bare",
+                    "--no-hardlinks",
+                    "--",
+                ]);
+                clone_args.push(source.as_os_str().to_os_string());
+                clone_args.push(repo.as_os_str().to_os_string());
+                self.run_git_raw(clone_args, &self.root, &[0], None).await?;
+                self.bare_raw(job_id, &os_args(&["remote", "remove", "origin"]), &[0], None)
+                    .await?;
+                self.bare_raw(
                     job_id,
-                    &os_args(&["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]),
+                    &os_args(&["config", "user.name", &who.name]),
                     &[0],
                     None,
                 )
-                .await;
-            if has_commit.is_err() {
-                return Err(SourceError(format!("{} has no commit yet", source.display())).into());
+                .await?;
+                self.bare_raw(
+                    job_id,
+                    &os_args(&["config", "user.email", &who.email]),
+                    &[0],
+                    None,
+                )
+                .await?;
+                let has_commit = self
+                    .bare_raw(
+                        job_id,
+                        &os_args(&["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]),
+                        &[0],
+                        None,
+                    )
+                    .await;
+                if has_commit.is_err() {
+                    return Err(SourceError(format!("{} has no commit yet", source.display())).into());
+                }
+                let branch = Self::branch(job_id, None);
+                let mut add = os_args(&["worktree", "add", "--quiet", "-b", &branch]);
+                add.push(integration.as_os_str().to_os_string());
+                add.push(raw_arg("HEAD"));
+                self.bare_raw(job_id, &add, &[0], None).await?;
             }
-            let branch = Self::branch(job_id, None);
-            let mut add = os_args(&["worktree", "add", "--quiet", "-b", &branch]);
-            add.push(integration.as_os_str().to_os_string());
-            add.push(raw_arg("HEAD"));
-            self.bare_raw(job_id, &add, &[0], None).await?;
-        }
-        self.head(job_id, None).await.map_err(WorkspaceError::from)
+            self.head(job_id, None).await.map_err(WorkspaceError::from)
+        })
+        .await
     }
 
     /// Remove what git left behind when it was killed. Only while nothing else works on this job.
@@ -863,24 +1019,25 @@ impl Workspaces {
     /// The worktree of a task, created from the current integration branch on first use.
     pub async fn open(&self, job_id: &str, name: &str) -> Result<PathBuf, GitError> {
         let path = self.tree(job_id, name);
-        let lock = self.lock_for(job_id);
-        let _guard = lock.lock().await;
-        if !path.exists() {
-            self.bare_raw(
-                job_id,
-                &os_args(&["worktree", "prune"]),
-                &[0],
-                None,
-            )
-            .await?;
-            let branch = Self::branch(job_id, Some(name));
-            let integration = Self::branch(job_id, None);
-            let mut args = os_args(&["worktree", "add", "--quiet", "-B", &branch]);
-            args.push(path.as_os_str().to_os_string());
-            args.push(raw_arg(&integration));
-            self.bare_raw(job_id, &args, &[0], None).await?;
-        }
-        Ok(path)
+        self.with_job(job_id, async move {
+            if !path.exists() {
+                self.bare_raw(
+                    job_id,
+                    &os_args(&["worktree", "prune"]),
+                    &[0],
+                    None,
+                )
+                .await?;
+                let branch = Self::branch(job_id, Some(name));
+                let integration = Self::branch(job_id, None);
+                let mut args = os_args(&["worktree", "add", "--quiet", "-B", &branch]);
+                args.push(path.as_os_str().to_os_string());
+                args.push(raw_arg(&integration));
+                self.bare_raw(job_id, &args, &[0], None).await?;
+            }
+            Ok(path)
+        })
+        .await
     }
 
     /// A fresh detached checkout, for validation and for readers.
@@ -892,30 +1049,32 @@ impl Workspaces {
     ) -> Result<PathBuf, GitError> {
         let path = self.tree(job_id, name);
         self.remove(job_id, name).await?;
-        let lock = self.lock_for(job_id);
-        let _guard = lock.lock().await;
-        let mut args = os_args(&["worktree", "add", "--quiet", "--detach"]);
-        args.push(path.as_os_str().to_os_string());
-        args.push(raw_arg(commit));
-        self.bare_raw(job_id, &args, &[0], None).await?;
-        Ok(path)
+        self.with_job(job_id, async move {
+            let mut args = os_args(&["worktree", "add", "--quiet", "--detach"]);
+            args.push(path.as_os_str().to_os_string());
+            args.push(raw_arg(commit));
+            self.bare_raw(job_id, &args, &[0], None).await?;
+            Ok(path)
+        })
+        .await
     }
 
     pub async fn remove(&self, job_id: &str, name: &str) -> Result<(), GitError> {
-        let lock = self.lock_for(job_id);
-        let _guard = lock.lock().await;
-        let path = self.tree(job_id, name);
-        tokio::task::spawn_blocking(move || remove_tree_ignore_errors(&path))
-            .await
-            .map_err(|error| GitError(format!("could not remove the worktree: {error}")))?;
-        self.bare_raw(
-            job_id,
-            &os_args(&["worktree", "prune"]),
-            &[0],
-            None,
-        )
-        .await?;
-        Ok(())
+        self.with_job(job_id, async move {
+            let path = self.tree(job_id, name);
+            tokio::task::spawn_blocking(move || remove_tree_ignore_errors(&path))
+                .await
+                .map_err(|error| GitError(format!("could not remove the worktree: {error}")))?;
+            self.bare_raw(
+                job_id,
+                &os_args(&["worktree", "prune"]),
+                &[0],
+                None,
+            )
+            .await?;
+            Ok(())
+        })
+        .await
     }
 
     pub fn git_file(&self, job_id: &str, name: &str) -> String {
@@ -949,63 +1108,89 @@ impl Workspaces {
         if !planted.is_empty() {
             return Ok((None, Vec::new(), planted, false));
         }
-        let lock = self.lock_for(job_id);
-        let _guard = lock.lock().await;
-        let integration = Self::branch(job_id, None);
-        let task_branch = Self::branch(job_id, Some(name));
-        let start = self
-            .run_git_text(
-                os_args(&["merge-base", &integration, &task_branch]),
-                &path,
-                &[0],
-                None,
-            )
-            .await?
-            .trim()
-            .to_string();
-        self.stage(&path).await?;
-        let tree = self
-            .run_git_text(os_args(&["write-tree"]), &path, &[0], None)
-            .await?
-            .trim()
-            .to_string();
-        let place = Place::Cwd(self, path.clone());
-        let raw_changes = self.changes(&place, &start, &tree).await?;
-        let changes: Vec<Change> = raw_changes.iter().map(RawChange::as_change).collect();
-        let (mut violations, needs_review) = check_changes(&changes, contract);
-        if violations.is_empty() {
-            violations = self.keys_in_changes(&path, &raw_changes).await?;
-        }
-        if !violations.is_empty() || changes.is_empty() {
-            return Ok((None, changes, violations, needs_review));
-        }
-        let head_tree = self
-            .run_git_text(
-                os_args(&["rev-parse", "HEAD^{tree}"]),
-                &path,
-                &[0],
-                None,
-            )
-            .await?
-            .trim()
-            .to_string();
-        if tree != head_tree {
-            let paths: Vec<String> = changes.iter().map(|change| change.path.clone()).collect();
-            let text = message(&paths);
-            self.run_git_raw(
-                os_args(&["commit", "--quiet", "--no-verify", "--message", &text]),
-                &path,
-                &[0],
-                author,
-            )
-            .await?;
-        }
-        let commit = self
-            .run_git_text(os_args(&["rev-parse", "HEAD"]), &path, &[0], None)
-            .await?
-            .trim()
-            .to_string();
-        Ok((Some(commit), changes, Vec::new(), needs_review))
+        self.with_job(job_id, async move {
+            let integration = Self::branch(job_id, None);
+            let task_branch = Self::branch(job_id, Some(name));
+            let start = self
+                .run_git_text(
+                    os_args(&["merge-base", &integration, &task_branch]),
+                    &path,
+                    &[0],
+                    None,
+                )
+                .await?
+                .trim()
+                .to_string();
+            self.stage(&path).await?;
+            let tree = self
+                .run_git_text(os_args(&["write-tree"]), &path, &[0], None)
+                .await?
+                .trim()
+                .to_string();
+            let place = Place::Cwd(self, path.clone());
+            let raw_changes = self.changes(&place, &start, &tree).await?;
+            let changes: Vec<Change> = raw_changes.iter().map(RawChange::as_change).collect();
+            let mut checked_changes: Vec<Change> = Vec::with_capacity(raw_changes.len());
+            let mut path_fixes: Vec<(String, String, String, String)> = Vec::new();
+            for raw in &raw_changes {
+                if std::str::from_utf8(&raw.path).is_ok() {
+                    checked_changes.push(raw.as_change());
+                } else {
+                    let checkable = check_path_text(&raw.path);
+                    let check_repr = compat::repr_str(&checkable);
+                    let raw_repr = python_path_repr(&raw.path);
+                    let lossy = path_text(&raw.path);
+                    path_fixes.push((checkable.clone(), check_repr, raw_repr, lossy));
+                    checked_changes.push(raw.as_change_with_path(checkable));
+                }
+            }
+            let (mut violations, needs_review) = check_changes(&checked_changes, contract);
+            if !path_fixes.is_empty() {
+                for violation in &mut violations {
+                    for (checkable, check_repr, raw_repr, lossy) in &path_fixes {
+                        if violation.path == *check_repr {
+                            violation.path = raw_repr.clone();
+                        } else if violation.path == *checkable {
+                            violation.path = lossy.clone();
+                        }
+                    }
+                }
+            }
+            if violations.is_empty() {
+                violations = self.keys_in_changes(&path, &raw_changes).await?;
+            }
+            if !violations.is_empty() || changes.is_empty() {
+                return Ok((None, changes, violations, needs_review));
+            }
+            let head_tree = self
+                .run_git_text(
+                    os_args(&["rev-parse", "HEAD^{tree}"]),
+                    &path,
+                    &[0],
+                    None,
+                )
+                .await?
+                .trim()
+                .to_string();
+            if tree != head_tree {
+                let paths: Vec<String> = changes.iter().map(|change| change.path.clone()).collect();
+                let text = message(&paths);
+                self.run_git_raw(
+                    os_args(&["commit", "--quiet", "--no-verify", "--message", &text]),
+                    &path,
+                    &[0],
+                    author,
+                )
+                .await?;
+            }
+            let commit = self
+                .run_git_text(os_args(&["rev-parse", "HEAD"]), &path, &[0], None)
+                .await?
+                .trim()
+                .to_string();
+            Ok((Some(commit), changes, Vec::new(), needs_review))
+        })
+        .await
     }
 
     /// Everything but caches. Those stay as they were, whatever the `.gitignore` of the project says about them.
@@ -1081,6 +1266,7 @@ impl Workspaces {
         let mut child = spawn_git(args, path, None).await?;
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
+        let lease = current_lease();
         let handle = tokio::task::spawn_local(async move {
             let wanted_ref = &wanted;
             let stdout_fut = async move {
@@ -1135,6 +1321,7 @@ impl Workspaces {
             };
             let ((found, read_error), err) = tokio::join!(stdout_fut, stderr_fut);
             let status = child.wait().await;
+            drop(lease);
             (found, err, status, read_error)
         });
         let (found, err, status, read_error) = handle
@@ -1559,25 +1746,26 @@ impl Workspaces {
 
     /// Move the integration branch to a checked merge; fails if it moved in the meantime.
     pub async fn advance(&self, job_id: &str, merge: &Merge) -> Result<(), GitError> {
-        let lock = self.lock_for(job_id);
-        let _guard = lock.lock().await;
-        let refname = format!("refs/heads/{}", Self::branch(job_id, None));
-        self.bare_raw(
-            job_id,
-            &os_args(&["update-ref", &refname, &merge.new, &merge.old]),
-            &[0],
-            None,
-        )
-        .await?;
-        let path = self.tree(job_id, "integration");
-        self.run_git_raw(
-            os_args(&["reset", "--quiet", "--hard"]),
-            &path,
-            &[0],
-            None,
-        )
-        .await?;
-        Ok(())
+        self.with_job(job_id, async move {
+            let refname = format!("refs/heads/{}", Self::branch(job_id, None));
+            self.bare_raw(
+                job_id,
+                &os_args(&["update-ref", &refname, &merge.new, &merge.old]),
+                &[0],
+                None,
+            )
+            .await?;
+            let path = self.tree(job_id, "integration");
+            self.run_git_raw(
+                os_args(&["reset", "--quiet", "--hard"]),
+                &path,
+                &[0],
+                None,
+            )
+            .await?;
+            Ok(())
+        })
+        .await
     }
 
     /// How many commits the result of a job adds to what it started from.
@@ -1752,128 +1940,129 @@ impl Workspaces {
         author: Option<&Author>,
     ) -> Result<Vec<String>, WorkspaceError> {
         let path = self.tree(job_id, name);
-        let lock = self.lock_for(job_id);
-        let _guard = lock.lock().await;
-        let integration = Self::branch(job_id, None);
-        let theirs = self
-            .run_git_text(
-                os_args(&["rev-parse", &integration]),
-                &path,
-                &[0],
-                None,
-            )
-            .await?
-            .trim()
-            .to_string();
-        let counts = self
-            .run_git_text(
-                os_args(&[
-                    "rev-list",
-                    "--left-right",
-                    "--count",
-                    &format!("HEAD...{theirs}"),
-                ]),
-                &path,
-                &[0],
-                None,
-            )
-            .await?;
-        let numbers: Vec<&str> = counts.split_whitespace().collect();
-        if numbers.len() < 2 {
-            return Err(GitError(format!("could not count commits: {counts}")).into());
-        }
-        let ahead = numbers[0].to_string();
-        let behind = numbers[1].to_string();
-        if behind == "0" {
-            return Ok(Vec::new());
-        }
-        let mut new = theirs.clone();
-        let mut conflicts: Vec<Vec<u8>> = Vec::new();
-        if ahead != "0" {
-            let merged = self
-                .run_git_raw(
-                    os_args(&[
-                        "merge-tree",
-                        "--write-tree",
-                        "--no-messages",
-                        "--name-only",
-                        "-z",
-                        "HEAD",
-                        &theirs,
-                    ]),
-                    &path,
-                    &[0, 1],
-                    None,
-                )
-                .await?;
-            let mut stripped = merged.as_slice();
-            while stripped.last() == Some(&0) {
-                stripped = &stripped[..stripped.len() - 1];
-            }
-            let mut parts = stripped.split(|byte| *byte == 0);
-            let tree = path_text(parts.next().unwrap_or(&[]));
-            conflicts = parts.map(|part| part.to_vec()).collect();
-            if !self.too_big(&path, "HEAD", &tree).await?.is_empty() {
-                return Ok(Vec::new());
-            }
-            let text = if conflicts.is_empty() {
-                "chore: update from integration".to_string()
-            } else {
-                "chore: update from integration, unresolved".to_string()
-            };
-            new = self
+        self.with_job(job_id, async move {
+            let integration = Self::branch(job_id, None);
+            let theirs = self
                 .run_git_text(
-                    os_args(&[
-                        "commit-tree",
-                        "-p",
-                        "HEAD",
-                        "-p",
-                        &theirs,
-                        "-m",
-                        &text,
-                        &tree,
-                    ]),
+                    os_args(&["rev-parse", &integration]),
                     &path,
                     &[0],
-                    author,
+                    None,
                 )
                 .await?
                 .trim()
                 .to_string();
-        }
-        let marker = self.marker(job_id, name);
-        {
-            let marker_path = marker.clone();
-            let commit = new.clone();
-            tokio::task::spawn_blocking(move || Self::mark(&marker_path, &commit))
-                .await
-                .map_err(|error| GitError(format!("could not mark the refresh: {error}")))?
-                .map_err(|error| GitError(format!("could not mark the refresh: {error}")))?;
-        }
-        let merged = self
-            .run_git_raw(
-                os_args(&[
-                    "merge",
-                    "--quiet",
-                    "--ff-only",
-                    "--no-overwrite-ignore",
-                    "--no-verify",
-                    &new,
-                ]),
-                &path,
-                &[0],
-                None,
-            )
-            .await;
-        if let Err(error) = merged {
-            self.undo_refresh(job_id, name).await?;
-            return Err(InTheWay(error.0).into());
-        }
-        fs::remove_file(&marker)
-            .map_err(|error| GitError(format!("could not remove the refresh marker: {error}")))?;
-        let mut names: Vec<String> = conflicts.iter().map(|path| path_text(path)).collect();
-        names.sort();
-        Ok(names)
+            let counts = self
+                .run_git_text(
+                    os_args(&[
+                        "rev-list",
+                        "--left-right",
+                        "--count",
+                        &format!("HEAD...{theirs}"),
+                    ]),
+                    &path,
+                    &[0],
+                    None,
+                )
+                .await?;
+            let numbers: Vec<&str> = counts.split_whitespace().collect();
+            if numbers.len() < 2 {
+                return Err(GitError(format!("could not count commits: {counts}")).into());
+            }
+            let ahead = numbers[0].to_string();
+            let behind = numbers[1].to_string();
+            if behind == "0" {
+                return Ok(Vec::new());
+            }
+            let mut new = theirs.clone();
+            let mut conflicts: Vec<Vec<u8>> = Vec::new();
+            if ahead != "0" {
+                let merged = self
+                    .run_git_raw(
+                        os_args(&[
+                            "merge-tree",
+                            "--write-tree",
+                            "--no-messages",
+                            "--name-only",
+                            "-z",
+                            "HEAD",
+                            &theirs,
+                        ]),
+                        &path,
+                        &[0, 1],
+                        None,
+                    )
+                    .await?;
+                let mut stripped = merged.as_slice();
+                while stripped.last() == Some(&0) {
+                    stripped = &stripped[..stripped.len() - 1];
+                }
+                let mut parts = stripped.split(|byte| *byte == 0);
+                let tree = path_text(parts.next().unwrap_or(&[]));
+                conflicts = parts.map(|part| part.to_vec()).collect();
+                if !self.too_big(&path, "HEAD", &tree).await?.is_empty() {
+                    return Ok(Vec::new());
+                }
+                let text = if conflicts.is_empty() {
+                    "chore: update from integration".to_string()
+                } else {
+                    "chore: update from integration, unresolved".to_string()
+                };
+                new = self
+                    .run_git_text(
+                        os_args(&[
+                            "commit-tree",
+                            "-p",
+                            "HEAD",
+                            "-p",
+                            &theirs,
+                            "-m",
+                            &text,
+                            &tree,
+                        ]),
+                        &path,
+                        &[0],
+                        author,
+                    )
+                    .await?
+                    .trim()
+                    .to_string();
+            }
+            let marker = self.marker(job_id, name);
+            {
+                let marker_path = marker.clone();
+                let commit = new.clone();
+                tokio::task::spawn_blocking(move || Self::mark(&marker_path, &commit))
+                    .await
+                    .map_err(|error| GitError(format!("could not mark the refresh: {error}")))?
+                    .map_err(|error| GitError(format!("could not mark the refresh: {error}")))?;
+            }
+            let merged = self
+                .run_git_raw(
+                    os_args(&[
+                        "merge",
+                        "--quiet",
+                        "--ff-only",
+                        "--no-overwrite-ignore",
+                        "--no-verify",
+                        &new,
+                    ]),
+                    &path,
+                    &[0],
+                    None,
+                )
+                .await;
+            if let Err(error) = merged {
+                self.undo_refresh(job_id, name).await?;
+                return Err(InTheWay(error.0).into());
+            }
+            fs::remove_file(&marker)
+                .map_err(|error| GitError(format!("could not remove the refresh marker: {error}")))?;
+            let mut names: Vec<String> = conflicts.iter().map(|path| path_text(path)).collect();
+            names.sort();
+            Ok(names)
+        })
+        .await
     }
 
     /// A file that is there while git updates the files of a worktree. It names the commit they are updated to.
