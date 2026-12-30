@@ -1,0 +1,330 @@
+{
+  "name": "writable_full",
+  "input": {
+    "setup": {
+      "dirs": [
+        "workspace/.git",
+        "workspace/masked_dir",
+        "workspace/sub",
+        "home",
+        "repo.git",
+        "layer_out",
+        "tools/bin",
+        "toolbin",
+        "readonly_out",
+        "socket_out"
+      ],
+      "files": [
+        [
+          "workspace/a.txt",
+          "hi\n"
+        ],
+        [
+          "workspace/.git/HEAD",
+          "ref: refs/heads/main\n"
+        ],
+        [
+          "workspace/masked_file",
+          "x\n"
+        ],
+        [
+          "workspace/masked_dir/in",
+          "y\n"
+        ],
+        [
+          "workspace/sub/.env",
+          "X=1\n"
+        ],
+        [
+          "home/.keep",
+          ""
+        ],
+        [
+          "repo.git/HEAD",
+          "ref: refs/heads/main\n"
+        ],
+        [
+          "layer_out/data",
+          "data\n"
+        ],
+        [
+          "tools/bin/hello",
+          "#!/bin/sh\necho hello\n"
+        ],
+        [
+          "toolbin/prog",
+          "x\n"
+        ],
+        [
+          "readonly_out/file",
+          "ro\n"
+        ],
+        [
+          "socket_out/office.sock",
+          "sock\n"
+        ],
+        [
+          "socket_out/broker.sock",
+          "broker\n"
+        ]
+      ],
+      "symlinks": [
+        [
+          "workspace/link",
+          "/etc/passwd"
+        ]
+      ]
+    },
+    "sandbox": {
+      "workspace": "{TMP}/workspace",
+      "writable": true,
+      "home": "{TMP}/home",
+      "git_dir": "{TMP}/repo.git",
+      "readonly": [
+        [
+          "/opt/ro",
+          "{TMP}/readonly_out"
+        ],
+        [
+          "{TMP}/toolbin",
+          "{TMP}/readonly_out"
+        ]
+      ],
+      "sockets": [
+        [
+          "/run/council/office.sock",
+          "{TMP}/socket_out/office.sock"
+        ],
+        [
+          "/opt/ro",
+          "{TMP}/socket_out/office.sock"
+        ]
+      ],
+      "tools": [
+        "{TMP}/tools",
+        "{TMP}/toolbin"
+      ],
+      "env": [
+        [
+          "CUSTOM",
+          "1"
+        ],
+        [
+          "PATH",
+          "/custom/path"
+        ],
+        [
+          "HOME",
+          "/home/other"
+        ]
+      ],
+      "masked": [
+        "masked_file",
+        "masked_dir",
+        "missing",
+        "link"
+      ],
+      "proxy": [
+        8099,
+        "{TMP}/socket_out/broker.sock"
+      ],
+      "packages": null,
+      "layers": [
+        [
+          "/home/worker/.cache",
+          "{TMP}/layer_out"
+        ]
+      ],
+      "limits": {
+        "memory_mb": 768,
+        "cpus": 0.125,
+        "processes": 64,
+        "file_mb": 32,
+        "tmp_mb": 256,
+        "output_bytes": 12000
+      }
+    },
+    "command": [
+      "echo",
+      "hello",
+      "world"
+    ],
+    "unit": "aic-full.scope",
+    "slice": "custom.slice",
+    "timeout": 2.5
+  },
+  "expected_argv": [
+    "systemd-run",
+    "--user",
+    "--scope",
+    "--quiet",
+    "--collect",
+    "--slice=custom.slice",
+    "--unit=aic-full.scope",
+    "-p",
+    "MemoryMax=768M",
+    "-p",
+    "MemorySwapMax=0",
+    "-p",
+    "TasksMax=64",
+    "-p",
+    "CPUQuota=12%",
+    "-p",
+    "RuntimeMaxSec=32",
+    "--",
+    "prlimit",
+    "--fsize=33554432",
+    "--core=0",
+    "--",
+    "bwrap",
+    "--unshare-all",
+    "--unshare-user",
+    "--disable-userns",
+    "--die-with-parent",
+    "--new-session",
+    "--cap-drop",
+    "ALL",
+    "--hostname",
+    "sandbox",
+    "--clearenv",
+    "--ro-bind",
+    "/usr",
+    "/usr",
+    "--symlink",
+    "usr/bin",
+    "/bin",
+    "--symlink",
+    "usr/sbin",
+    "/sbin",
+    "--symlink",
+    "usr/lib",
+    "/lib",
+    "--symlink",
+    "usr/lib64",
+    "/lib64",
+    "--proc",
+    "/proc",
+    "--dev",
+    "/dev",
+    "--size",
+    "268435456",
+    "--tmpfs",
+    "/tmp",
+    "--dir",
+    "/run",
+    "--dir",
+    "/etc",
+    "--ro-bind",
+    "{FILES}/passwd",
+    "/etc/passwd",
+    "--ro-bind",
+    "{FILES}/entry.py",
+    "/opt/council/entry.py",
+    "--ro-bind-try",
+    "/etc/ld.so.cache",
+    "/etc/ld.so.cache",
+    "--ro-bind-try",
+    "/etc/ld.so.conf",
+    "/etc/ld.so.conf",
+    "--ro-bind-try",
+    "/etc/ld.so.conf.d",
+    "/etc/ld.so.conf.d",
+    "--ro-bind-try",
+    "/etc/alternatives",
+    "/etc/alternatives",
+    "--ro-bind-try",
+    "/etc/localtime",
+    "/etc/localtime",
+    "--ro-bind-try",
+    "/etc/ssl/certs",
+    "/etc/ssl/certs",
+    "--ro-bind-try",
+    "/etc/java-25-openjdk",
+    "/etc/java-25-openjdk",
+    "--bind",
+    "{TMP}/home",
+    "/home/worker",
+    "--overlay-src",
+    "{TMP}/layer_out",
+    "--tmp-overlay",
+    "/home/worker/.cache",
+    "--bind",
+    "{TMP}/workspace",
+    "/work",
+    "--ro-bind",
+    "{TMP}/workspace/.git",
+    "/work/.git",
+    "--ro-bind",
+    "{TMP}/repo.git",
+    "{TMP}/repo.git",
+    "--ro-bind",
+    "{FILES}/empty",
+    "/work/masked_file",
+    "--tmpfs",
+    "/work/masked_dir",
+    "--ro-bind",
+    "{FILES}/empty",
+    "/work/sub/.env",
+    "--ro-bind",
+    "{TMP}/tools",
+    "{TMP}/tools",
+    "--ro-bind",
+    "{TMP}/readonly_out",
+    "{TMP}/toolbin",
+    "--ro-bind",
+    "{TMP}/socket_out/office.sock",
+    "/opt/ro",
+    "--ro-bind",
+    "{TMP}/socket_out/office.sock",
+    "/run/council/office.sock",
+    "--setenv",
+    "HOME",
+    "/home/other",
+    "--setenv",
+    "PATH",
+    "/custom/path",
+    "--setenv",
+    "LANG",
+    "C.UTF-8",
+    "--setenv",
+    "TERM",
+    "dumb",
+    "--setenv",
+    "NO_COLOR",
+    "1",
+    "--setenv",
+    "CI",
+    "1",
+    "--setenv",
+    "GIT_OPTIONAL_LOCKS",
+    "0",
+    "--setenv",
+    "PYTHONDONTWRITEBYTECODE",
+    "1",
+    "--setenv",
+    "GIT_CONFIG_COUNT",
+    "1",
+    "--setenv",
+    "GIT_CONFIG_KEY_0",
+    "safe.directory",
+    "--setenv",
+    "GIT_CONFIG_VALUE_0",
+    "*",
+    "--setenv",
+    "CUSTOM",
+    "1",
+    "--chdir",
+    "/work",
+    "--",
+    "python3",
+    "-I",
+    "/opt/council/entry.py",
+    "--proxy",
+    "8099",
+    "{TMP}/socket_out/broker.sock",
+    "--",
+    "echo",
+    "hello",
+    "world"
+  ]
+}
