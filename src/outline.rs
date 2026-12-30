@@ -16,7 +16,7 @@ use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::models::{self, Invalid, RepoGlob, relative_glob};
+use crate::models::{RepoGlob, relative_glob};
 use crate::security::protected::{LOCKS, redact};
 use crate::security::reading::{MAX_AT_ONCE, Reader};
 
@@ -151,9 +151,24 @@ where
         fn visit_map<A: MapAccess<'de>>(self, _: A) -> Result<Self::Value, A::Error> {
             Err(de::Error::custom("Input should be a valid string"))
         }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, _: A) -> Result<Self::Value, A::Error> {
+            Err(de::Error::custom("Input should be a valid string"))
+        }
     }
 
     deserializer.deserialize_any(StringVisitor)
+}
+
+struct PyString(String);
+
+impl<'de> Deserialize<'de> for PyString {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        string_value(deserializer).map(PyString)
+    }
 }
 
 fn deserialize_text<'de, D>(deserializer: D) -> Result<String, D::Error>
@@ -169,9 +184,7 @@ where
 {
     let value = string_value(deserializer)?;
     if value.is_empty() {
-        return Err(de::Error::custom(
-            "String should have at least 1 character",
-        ));
+        return Err(de::Error::custom("String should have at least 1 character"));
     }
     Ok(value)
 }
@@ -286,7 +299,12 @@ fn deserialize_string_list<'de, D>(deserializer: D) -> Result<Vec<String>, D::Er
 where
     D: Deserializer<'de>,
 {
-    PyList::<String>::deserialize(deserializer).map(|list| list.0)
+    PyList::<PyString>::deserialize(deserializer).map(|list| {
+        list.0
+            .into_iter()
+            .map(|item| item.0)
+            .collect::<Vec<String>>()
+    })
 }
 
 fn deserialize_answers<'de, D>(deserializer: D) -> Result<Vec<(String, String)>, D::Error>
@@ -475,10 +493,7 @@ pub fn overview(
         .collect();
     let others: Vec<String> = names
         .iter()
-        .filter(|name| {
-            !shown.contains(name)
-                && !LOCKS.contains_key(basename(name))
-        })
+        .filter(|name| !shown.contains(name) && !LOCKS.contains_key(basename(name)))
         .cloned()
         .collect();
     let mut total: u64 = 0;
@@ -520,136 +535,522 @@ fn basename(name: &str) -> &str {
     name.rsplit('/').next().unwrap_or(name)
 }
 
-fn normalize_path(path: &str) -> String {
-    let mut out = String::new();
-    let mut chars = path.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '[' {
-            let mut number = String::new();
-            while let Some(next) = chars.next() {
-                if next == ']' {
-                    break;
-                }
-                number.push(next);
-            }
-            if !out.is_empty() {
-                out.push('.');
-            }
-            out.push_str(&number);
-        } else if ch == '.' {
-            if !out.is_empty() && !out.ends_with('.') {
-                out.push('.');
-            }
-        } else {
-            out.push(ch);
+fn check_string(
+    value: &Value,
+    path: &str,
+    min: Option<usize>,
+    max: Option<usize>,
+    problems: &mut Vec<(String, String)>,
+) -> Option<String> {
+    let Value::String(value) = value else {
+        problems.push((
+            path.to_string(),
+            "Input should be a valid string".to_string(),
+        ));
+        return None;
+    };
+    let length = value.chars().count();
+    if let Some(min) = min {
+        if length < min {
+            let unit = if min == 1 { "character" } else { "characters" };
+            problems.push((
+                path.to_string(),
+                format!("String should have at least {min} {unit}"),
+            ));
+            return None;
         }
     }
-    out.trim_start_matches('.').to_string()
+    if let Some(max) = max {
+        if length > max {
+            problems.push((
+                path.to_string(),
+                format!("String should have at most {max} characters"),
+            ));
+            return None;
+        }
+    }
+    Some(value.clone())
 }
 
-fn why(error: &Invalid) -> String {
-    let reason = error.reason.as_str();
-    if let Some(field) = reason
-        .strip_prefix("missing field `")
-        .and_then(|rest| rest.split('`').next())
-    {
-        let path = normalize_path(&error.path);
-        let location = if path.is_empty() {
-            field.to_string()
-        } else {
-            format!("{path}.{field}")
-        };
-        return format!("{location}: Field required");
+fn check_string_list(
+    value: &Value,
+    path: &str,
+    problems: &mut Vec<(String, String)>,
+) -> Option<Vec<String>> {
+    let Value::Array(items) = value else {
+        problems.push((path.to_string(), "Input should be a valid list".to_string()));
+        return None;
+    };
+    let mut result = Vec::new();
+    let mut valid = true;
+    for (index, item) in items.iter().enumerate() {
+        let item_path = format!("{path}.{index}");
+        match check_string(item, &item_path, None, None, problems) {
+            Some(text) => result.push(text),
+            None => valid = false,
+        }
     }
-    if let Some(field) = reason
-        .strip_prefix("unknown field `")
-        .and_then(|rest| rest.split('`').next())
-    {
-        let path = normalize_path(&error.path);
-        let location = if path.is_empty() {
-            field.to_string()
-        } else {
-            format!("{path}.{field}")
-        };
-        return format!("{location}: Extra inputs are not permitted");
-    }
-    let path = normalize_path(&error.path);
-    if path.is_empty() {
-        reason.to_string()
-    } else {
-        format!("{path}: {reason}")
-    }
+    valid.then_some(result)
 }
 
-fn json_reason(text: &str, error: &serde_json::Error) -> String {
-    let full = error.to_string();
-    let detail = match full.rfind(" at line ") {
-        Some(index) => &full[..index],
-        None => full.as_str(),
+fn check_globs(
+    value: &Value,
+    path: &str,
+    problems: &mut Vec<(String, String)>,
+) -> Option<Vec<RepoGlob>> {
+    let Value::Array(items) = value else {
+        problems.push((path.to_string(), "Input should be a valid list".to_string()));
+        return None;
     };
-    let (message, bump) = if detail.starts_with("EOF while parsing an object") {
-        ("Expecting property name enclosed in double quotes", 1)
-    } else if detail.starts_with("EOF while parsing a list")
-        || detail.starts_with("EOF while parsing a value")
-    {
-        ("Expecting value", 1)
-    } else if detail.starts_with("EOF while parsing a string") {
-        ("Unterminated string starting at", 0)
-    } else if detail.starts_with("expected value") {
-        ("Expecting value", 0)
-    } else if detail.starts_with("key must be a string") {
-        ("Expecting property name enclosed in double quotes", 0)
-    } else if detail.starts_with("trailing characters") {
-        ("Extra data", 0)
-    } else if detail.starts_with("trailing comma") {
-        ("Illegal trailing comma before end of object", 0)
-    } else if detail.starts_with("invalid escape") {
-        ("Invalid \\escape", 0)
-    } else if detail.starts_with("control character") {
-        ("Invalid control character", 0)
-    } else {
-        (detail, 0)
-    };
-    let line = error.line();
-    let mut column = error.column();
-    if column > 0 || bump == 0 {
-        column += bump;
-    } else {
-        column = 1;
-    }
-    let mut current_line = 1;
-    let mut line_start = 0;
-    if line > 1 {
-        for (index, ch) in text.chars().enumerate() {
-            if ch == '\n' {
-                current_line += 1;
-                line_start = index + 1;
-                if current_line == line {
-                    break;
-                }
+    let mut result = Vec::new();
+    let mut valid = true;
+    for (index, item) in items.iter().enumerate() {
+        let item_path = format!("{path}.{index}");
+        let Some(text) = check_string(item, &item_path, None, None, problems) else {
+            valid = false;
+            continue;
+        };
+        match relative_glob(&text) {
+            Ok(glob) => result.push(glob),
+            Err(error) => {
+                problems.push((item_path, format!("Value error, {error}")));
+                valid = false;
             }
         }
     }
-    let position = line_start + column.saturating_sub(1);
-    format!("{message}: line {line} column {column} (char {position})")
+    valid.then_some(result)
 }
 
-fn parse_answer<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, String> {
-    let value: Value = serde_json::from_str(text).map_err(|error| json_reason(text, &error))?;
+fn check_question(
+    value: &Value,
+    path: &str,
+    problems: &mut Vec<(String, String)>,
+) -> Option<Question> {
+    let Value::Object(fields) = value else {
+        problems.push((
+            path.to_string(),
+            "Input should be a valid dictionary or instance of Question".to_string(),
+        ));
+        return None;
+    };
+    let question = match fields.get("question") {
+        None => {
+            problems.push((format!("{path}.question"), "Field required".to_string()));
+            None
+        }
+        Some(value) => check_string(value, &format!("{path}.question"), Some(1), None, problems),
+    };
+    let suggestion = match fields.get("suggestion") {
+        None => Some(String::new()),
+        Some(value) => check_string(value, &format!("{path}.suggestion"), None, None, problems),
+    };
+    for key in fields.keys() {
+        if key != "question" && key != "suggestion" {
+            problems.push((
+                format!("{path}.{key}"),
+                "Extra inputs are not permitted".to_string(),
+            ));
+        }
+    }
+    Some(Question {
+        question: question?,
+        suggestion: suggestion?,
+    })
+}
+
+fn check_questions(
+    value: &Value,
+    path: &str,
+    problems: &mut Vec<(String, String)>,
+) -> Option<Vec<Question>> {
+    let Value::Array(items) = value else {
+        problems.push((path.to_string(), "Input should be a valid list".to_string()));
+        return None;
+    };
+    let mut result = Vec::new();
+    let mut valid = true;
+    for (index, item) in items.iter().enumerate() {
+        let item_path = format!("{path}.{index}");
+        match check_question(item, &item_path, problems) {
+            Some(question) => result.push(question),
+            None => valid = false,
+        }
+    }
+    valid.then_some(result)
+}
+
+fn validation_reason(problems: &[(String, String)]) -> String {
+    problems
+        .iter()
+        .take(5)
+        .map(|(path, message)| format!("{path}: {message}"))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+trait Answer: Sized {
+    fn from_value(value: &Value) -> Result<Self, String>;
+}
+
+impl Answer for Questions {
+    fn from_value(value: &Value) -> Result<Self, String> {
+        let Value::Object(fields) = value else {
+            return Err("the answer is not a JSON object".to_string());
+        };
+        let mut problems = Vec::new();
+        let questions = match fields.get("questions") {
+            None => {
+                problems.push(("questions".to_string(), "Field required".to_string()));
+                None
+            }
+            Some(value) => check_questions(value, "questions", &mut problems),
+        };
+        for key in fields.keys() {
+            if key != "questions" {
+                problems.push((
+                    key.to_string(),
+                    "Extra inputs are not permitted".to_string(),
+                ));
+            }
+        }
+        if problems.is_empty() {
+            Ok(Questions {
+                questions: questions.expect("valid questions"),
+            })
+        } else {
+            Err(validation_reason(&problems))
+        }
+    }
+}
+
+impl Answer for Outline {
+    fn from_value(value: &Value) -> Result<Self, String> {
+        let Value::Object(fields) = value else {
+            return Err("the answer is not a JSON object".to_string());
+        };
+        let mut problems = Vec::new();
+        let objective = match fields.get("objective") {
+            None => {
+                problems.push(("objective".to_string(), "Field required".to_string()));
+                None
+            }
+            Some(value) => check_string(value, "objective", Some(1), Some(4000), &mut problems),
+        };
+        let specification = match fields.get("specification") {
+            None => Some(String::new()),
+            Some(value) => check_string(value, "specification", None, Some(60_000), &mut problems),
+        };
+        let permitted_paths = match fields.get("permitted_paths") {
+            None => Some(default_permitted_paths()),
+            Some(value) => check_globs(value, "permitted_paths", &mut problems),
+        };
+        let checks = match fields.get("checks") {
+            None => Some(Vec::new()),
+            Some(value) => check_string_list(value, "checks", &mut problems),
+        };
+        let acceptance_criteria = match fields.get("acceptance_criteria") {
+            None => Some(Vec::new()),
+            Some(value) => check_string_list(value, "acceptance_criteria", &mut problems),
+        };
+        for key in fields.keys() {
+            if !matches!(
+                key.as_str(),
+                "objective"
+                    | "specification"
+                    | "permitted_paths"
+                    | "checks"
+                    | "acceptance_criteria"
+            ) {
+                problems.push((
+                    key.to_string(),
+                    "Extra inputs are not permitted".to_string(),
+                ));
+            }
+        }
+        if problems.is_empty() {
+            Ok(Outline {
+                objective: objective.expect("valid objective"),
+                specification: specification.expect("valid specification"),
+                permitted_paths: permitted_paths.expect("valid permitted paths"),
+                checks: checks.expect("valid checks"),
+                acceptance_criteria: acceptance_criteria.expect("valid acceptance criteria"),
+            })
+        } else {
+            Err(validation_reason(&problems))
+        }
+    }
+}
+
+struct PythonJson {
+    chars: Vec<char>,
+    index: usize,
+}
+
+impl PythonJson {
+    fn new(text: &str) -> Self {
+        PythonJson {
+            chars: text.chars().collect(),
+            index: 0,
+        }
+    }
+
+    fn fail(&self, message: &str, position: usize) -> String {
+        let mut line = 1usize;
+        let mut last_newline: Option<usize> = None;
+        for (index, ch) in self
+            .chars
+            .iter()
+            .enumerate()
+            .take(position.min(self.chars.len()))
+        {
+            if *ch == '\n' {
+                line += 1;
+                last_newline = Some(index);
+            }
+        }
+        let column = match last_newline {
+            Some(index) => position - index,
+            None => position + 1,
+        };
+        format!("{message}: line {line} column {column} (char {position})")
+    }
+
+    fn skip_space(&mut self) {
+        while self.index < self.chars.len()
+            && matches!(self.chars[self.index], ' ' | '\t' | '\n' | '\r')
+        {
+            self.index += 1;
+        }
+    }
+
+    fn is_digit(ch: char) -> bool {
+        ch.is_ascii_digit()
+    }
+
+    fn parse(mut self) -> String {
+        let result = self.parse_value();
+        if let Err(error) = result {
+            return error;
+        }
+        self.skip_space();
+        if self.index < self.chars.len() {
+            return self.fail("Extra data", self.index);
+        }
+        // The reference raises a decoding error here; this is only a fallback for texts serde_json rejected.
+        self.fail("Expecting value", self.index)
+    }
+
+    fn parse_value(&mut self) -> Result<(), String> {
+        self.skip_space();
+        let Some(ch) = self.chars.get(self.index).copied() else {
+            return Err(self.fail("Expecting value", self.index));
+        };
+        match ch {
+            '"' => self.parse_string(),
+            '{' => self.parse_object(),
+            '[' => self.parse_array(),
+            't' => self.parse_literal("true"),
+            'f' => self.parse_literal("false"),
+            'n' => self.parse_literal("null"),
+            '-' | '0'..='9' => self.parse_number(),
+            _ => Err(self.fail("Expecting value", self.index)),
+        }
+    }
+
+    fn parse_literal(&mut self, literal: &str) -> Result<(), String> {
+        let start = self.index;
+        let expected: Vec<char> = literal.chars().collect();
+        if self.chars.len() - self.index >= expected.len()
+            && self.chars[self.index..self.index + expected.len()] == expected[..]
+        {
+            self.index += expected.len();
+            Ok(())
+        } else {
+            Err(self.fail("Expecting value", start))
+        }
+    }
+
+    fn parse_number(&mut self) -> Result<(), String> {
+        let start = self.index;
+        if self.chars.get(self.index) == Some(&'-') {
+            self.index += 1;
+        }
+        match self.chars.get(self.index).copied() {
+            Some('0') => self.index += 1,
+            Some(ch) if ('1'..='9').contains(&ch) => {
+                self.index += 1;
+                while self
+                    .chars
+                    .get(self.index)
+                    .is_some_and(|ch| Self::is_digit(*ch))
+                {
+                    self.index += 1;
+                }
+            }
+            _ => return Err(self.fail("Expecting value", start)),
+        }
+        if self.chars.get(self.index) == Some(&'.')
+            && self
+                .chars
+                .get(self.index + 1)
+                .is_some_and(|ch| Self::is_digit(*ch))
+        {
+            self.index += 2;
+            while self
+                .chars
+                .get(self.index)
+                .is_some_and(|ch| Self::is_digit(*ch))
+            {
+                self.index += 1;
+            }
+        }
+        if matches!(self.chars.get(self.index), Some('e' | 'E')) {
+            let mut probe = self.index + 1;
+            if matches!(self.chars.get(probe), Some('+' | '-')) {
+                probe += 1;
+            }
+            if self.chars.get(probe).is_some_and(|ch| Self::is_digit(*ch)) {
+                probe += 1;
+                while self.chars.get(probe).is_some_and(|ch| Self::is_digit(*ch)) {
+                    probe += 1;
+                }
+                self.index = probe;
+            }
+        }
+        Ok(())
+    }
+
+    fn parse_string(&mut self) -> Result<(), String> {
+        let start = self.index;
+        self.index += 1;
+        loop {
+            let Some(ch) = self.chars.get(self.index).copied() else {
+                return Err(self.fail("Unterminated string starting at", start));
+            };
+            match ch {
+                '"' => {
+                    self.index += 1;
+                    return Ok(());
+                }
+                '\\' => {
+                    let slash = self.index;
+                    self.index += 1;
+                    let Some(escape) = self.chars.get(self.index).copied() else {
+                        return Err(self.fail("Unterminated string starting at", start));
+                    };
+                    match escape {
+                        '"' | '\\' | '/' | 'b' | 'f' | 'n' | 'r' | 't' => {
+                            self.index += 1;
+                        }
+                        'u' => {
+                            let u_index = self.index;
+                            if self.chars.len() < u_index + 5 {
+                                return Err(self.fail("Invalid \\uXXXX escape", u_index));
+                            }
+                            for offset in 1..=4 {
+                                if !self.chars[u_index + offset].is_ascii_hexdigit() {
+                                    return Err(self.fail("Invalid \\uXXXX escape", u_index));
+                                }
+                            }
+                            self.index = u_index + 5;
+                        }
+                        _ => return Err(self.fail("Invalid \\escape", slash)),
+                    }
+                }
+                ch if (ch as u32) < 0x20 => {
+                    return Err(self.fail("Invalid control character at", self.index));
+                }
+                _ => self.index += 1,
+            }
+        }
+    }
+
+    fn parse_object(&mut self) -> Result<(), String> {
+        self.index += 1;
+        self.skip_space();
+        if self.chars.get(self.index) == Some(&'}') {
+            self.index += 1;
+            return Ok(());
+        }
+        loop {
+            self.skip_space();
+            if self.chars.get(self.index) != Some(&'"') {
+                return Err(self.fail(
+                    "Expecting property name enclosed in double quotes",
+                    self.index,
+                ));
+            }
+            self.parse_string()?;
+            self.skip_space();
+            if self.chars.get(self.index) != Some(&':') {
+                return Err(self.fail("Expecting ':' delimiter", self.index));
+            }
+            self.index += 1;
+            self.parse_value()?;
+            self.skip_space();
+            match self.chars.get(self.index).copied() {
+                Some('}') => {
+                    self.index += 1;
+                    return Ok(());
+                }
+                Some(',') => {
+                    let comma = self.index;
+                    self.index += 1;
+                    self.skip_space();
+                    if self.chars.get(self.index) == Some(&'}') {
+                        return Err(self.fail("Illegal trailing comma before end of object", comma));
+                    }
+                }
+                _ => return Err(self.fail("Expecting ',' delimiter", self.index)),
+            }
+        }
+    }
+
+    fn parse_array(&mut self) -> Result<(), String> {
+        self.index += 1;
+        self.skip_space();
+        if self.chars.get(self.index) == Some(&']') {
+            self.index += 1;
+            return Ok(());
+        }
+        loop {
+            self.parse_value()?;
+            self.skip_space();
+            match self.chars.get(self.index).copied() {
+                Some(']') => {
+                    self.index += 1;
+                    return Ok(());
+                }
+                Some(',') => {
+                    let comma = self.index;
+                    self.index += 1;
+                    self.skip_space();
+                    if self.chars.get(self.index) == Some(&']') {
+                        return Err(self.fail("Illegal trailing comma before end of array", comma));
+                    }
+                }
+                _ => return Err(self.fail("Expecting ',' delimiter", self.index)),
+            }
+        }
+    }
+}
+
+fn json_reason(text: &str) -> String {
+    PythonJson::new(text).parse()
+}
+
+fn parse_answer<T: Answer>(text: &str) -> Result<T, String> {
+    let value: Value = serde_json::from_str(text).map_err(|_| json_reason(text))?;
     if !value.is_object() {
         return Err("the answer is not a JSON object".to_string());
     }
-    models::parse::<T>(value).map_err(|error| why(&error))
+    T::from_value(&value)
 }
 
-async fn form<A, T>(
-    ask: &mut A,
-    base: String,
-    schema: &Value,
-) -> Result<T, FormError<A::Error>>
+async fn form<A, T>(ask: &mut A, base: String, schema: &Value) -> Result<T, FormError<A::Error>>
 where
     A: Ask,
-    T: serde::de::DeserializeOwned,
+    T: Answer,
 {
     let mut prompt = base.clone();
     for attempt in 0..ATTEMPTS {
@@ -784,7 +1185,10 @@ pub async fn hold<A: Ask, P: Person>(
     loop {
         let outline = write(ask, project, &talk).await?;
         person.show(&outline);
-        let answer = person.ask("Enter starts the work; or say what to change; or type stop", "");
+        let answer = person.ask(
+            "Enter starts the work; or say what to change; or type stop",
+            "",
+        );
         if answer.is_empty() {
             return Ok(Some(outline));
         }

@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use ai_council::compat::json_dumps;
 use ai_council::models::{TaskContract, parse};
 use ai_council::outline::{
-    ASKING, AT_ONCE, OUTLINE, Outline, QUESTIONS, WRITING, Ask, FormError, Person, Talk,
+    ASKING, AT_ONCE, Ask, FormError, OUTLINE, Outline, Person, QUESTIONS, Talk, WRITING,
     contract_fields, hold, overview, questions, write,
 };
 use ai_council::security::reading::MAX_AT_ONCE;
@@ -169,13 +169,7 @@ fn test_all_of_a_small_project_is_told() {
     }
     fs::write(tmp.path().join("README.md"), "A shop.").unwrap();
     fs::write(tmp.path().join(".env"), "TOKEN=1").unwrap();
-    let text = overview(
-        tmp.path(),
-        Some("/old/"),
-        Some("Old files:"),
-        None,
-    )
-    .unwrap();
+    let text = overview(tmp.path(), Some("/old/"), Some("Old files:"), None).unwrap();
     assert!(text.starts_with("Old files:\n/old/README.md\n"));
     assert!(text.find("A shop.") < text.find("x = 0\n"));
     for n in 0..=MAX_AT_ONCE {
@@ -260,6 +254,86 @@ async fn test_an_answer_that_is_no_form_is_asked_for_again() {
     }
 }
 
+fn retry_reason(model: &Model) -> String {
+    let rest = model.prompts[1]
+        .split(&model.prompts[0])
+        .nth(1)
+        .expect("the retry prompt has the first as prefix");
+    rest.strip_prefix("\n\nYour last answer could not be used: ")
+        .expect("the retry reason")
+        .to_string()
+}
+
+#[tokio::test]
+async fn test_validation_and_json_reasons_match_the_reference() {
+    let talk = Talk {
+        wish: "w".to_string(),
+        ..Default::default()
+    };
+    let question_cases = [
+        (
+            r#"{"questions":[{"question":"How big?","priority":1}]}"#,
+            "questions.0.priority: Extra inputs are not permitted",
+        ),
+        (
+            r#"{"questions":["How big?"]}"#,
+            "questions.0: Input should be a valid dictionary or instance of Question",
+        ),
+        (
+            r#"{"questions":[{"question":""},{"question":""}]}"#,
+            "questions.0.question: String should have at least 1 character; questions.1.question: String should have at least 1 character",
+        ),
+        (
+            r#"{"questions":[{"question":""},{"question":""},{"question":""},{"question":""},{"question":""},{"question":""}]}"#,
+            "questions.0.question: String should have at least 1 character; questions.1.question: String should have at least 1 character; questions.2.question: String should have at least 1 character; questions.3.question: String should have at least 1 character; questions.4.question: String should have at least 1 character",
+        ),
+        (
+            r#"{"questions": []"#,
+            "Expecting ',' delimiter: line 1 column 17 (char 16)",
+        ),
+        (
+            r#"{"a""#,
+            "Expecting ':' delimiter: line 1 column 5 (char 4)",
+        ),
+        (
+            "[1,]",
+            "Illegal trailing comma before end of array: line 1 column 3 (char 2)",
+        ),
+    ];
+    for (bad, expected) in question_cases {
+        let mut model = Model::new(vec![json!(bad), q(&[])]);
+        questions(&mut model, "p", &talk).await.unwrap();
+        assert_eq!(retry_reason(&model), expected, "{bad:?}");
+    }
+    let outline_cases = [
+        (
+            r#"{"objective":"x","extra":1}"#,
+            "extra: Extra inputs are not permitted",
+        ),
+        (
+            r#"{"objective":[]}"#,
+            "objective: Input should be a valid string",
+        ),
+        (
+            r#"{"objective":"x","checks":[1]}"#,
+            "checks.0: Input should be a valid string",
+        ),
+        (
+            r#"{"objective":"","permitted_paths":["../x"]}"#,
+            "objective: String should have at least 1 character; permitted_paths.0: Value error, must be a relative path inside the repository: '../x'",
+        ),
+        (
+            r#"{"objective":"x","extra":1,"checks":[1,2]}"#,
+            "checks.0: Input should be a valid string; checks.1: Input should be a valid string; extra: Extra inputs are not permitted",
+        ),
+    ];
+    for (bad, expected) in outline_cases {
+        let mut model = Model::new(vec![json!(bad), form()]);
+        write(&mut model, "p", &talk).await.unwrap();
+        assert_eq!(retry_reason(&model), expected, "{bad:?}");
+    }
+}
+
 #[tokio::test]
 async fn test_an_error_of_ask_passes_through_unchanged() {
     #[derive(Debug, PartialEq, Eq)]
@@ -316,8 +390,9 @@ async fn test_the_outline() {
     assert!(found.acceptance_criteria.is_empty());
     assert!(model.prompts[0].starts_with(WRITING));
     assert_eq!(model.schemas, vec![(*OUTLINE).clone()]);
-    assert!(model.prompts[0]
-        .contains("The person said about your last text:\n- not so big\n- in Rust"));
+    assert!(
+        model.prompts[0].contains("The person said about your last text:\n- not so big\n- in Rust")
+    );
 
     let mut model = Model::new(vec![
         merge(form(), json!({"permitted_paths": ["../x"]})),
@@ -388,8 +463,9 @@ async fn test_the_whole_talk() {
     );
     assert!(lea.asked[3].0.starts_with("Enter starts the work"));
     assert_eq!(lea.asked[3], lea.asked[4]);
-    assert!(model.prompts[3]
-        .contains("- How big?\n  ten\n- Where?\n  Where? yes\n- How old?\n  a day"));
+    assert!(
+        model.prompts[3].contains("- How big?\n  ten\n- Where?\n  Where? yes\n- How old?\n  a day")
+    );
     assert!(model.prompts[4].contains("- smaller"));
     assert!(!model.prompts[3].contains("- smaller"));
     assert_eq!(
@@ -426,7 +502,18 @@ async fn test_there_are_not_more_than_two_rounds_and_no_empty_answers() {
         form(),
     ]);
     let mut lea = Lea::new(vec!["", "", "", ""]);
-    assert!(hold(&mut lea, &mut model, "p", "w").await.unwrap().is_some());
-    assert!(!model.prompts.last().unwrap().contains("Questions and answers"));
+    assert!(
+        hold(&mut lea, &mut model, "p", "w")
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        !model
+            .prompts
+            .last()
+            .unwrap()
+            .contains("Questions and answers")
+    );
     assert_eq!(model.prompts.len(), 3);
 }
