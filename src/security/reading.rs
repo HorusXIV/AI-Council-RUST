@@ -3,9 +3,11 @@
 //! Quotes files of an untrusted checkout for agents without file access. Never follows links out of it.
 
 use std::collections::HashSet;
+use std::ffi::CStr;
 use std::fs::{self, File};
 use std::io::{self, Read};
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd};
+use std::os::raw::{c_char, c_int, c_void};
 use std::path::{Component, Path, PathBuf};
 
 use nix::fcntl::{AT_FDCWD, AtFlags, OFlag, openat};
@@ -296,12 +298,16 @@ pub(crate) struct DirEntry {
     pub is_dir: bool,
 }
 
+fn type_bits(mode: u32) -> u32 {
+    mode & SFlag::S_IFMT.bits()
+}
+
 fn is_dir_mode(mode: u32) -> bool {
-    SFlag::from_bits_truncate(mode as _).contains(SFlag::S_IFDIR)
+    type_bits(mode) == SFlag::S_IFDIR.bits()
 }
 
 fn is_reg_mode(mode: u32) -> bool {
-    SFlag::from_bits_truncate(mode as _).contains(SFlag::S_IFREG)
+    type_bits(mode) == SFlag::S_IFREG.bits()
 }
 
 fn dir_flags() -> OFlag {
@@ -332,20 +338,54 @@ pub(crate) fn open_child_dir(parent: BorrowedFd, name: &str) -> io::Result<Owned
     Ok(child)
 }
 
+#[repr(C)]
+struct Dirent {
+    d_ino: u64,
+    d_off: i64,
+    d_reclen: u16,
+    d_type: u8,
+    d_name: [c_char; 256],
+}
+
+unsafe extern "C" {
+    fn fdopendir(fd: c_int) -> *mut c_void;
+    fn readdir(dir: *mut c_void) -> *mut Dirent;
+    fn closedir(dir: *mut c_void) -> c_int;
+}
+
 pub(crate) fn read_entries(fd: BorrowedFd) -> io::Result<Vec<DirEntry>> {
-    let raw = fd.as_raw_fd();
-    let path = format!("/proc/self/fd/{raw}");
+    let copy = openat(fd, ".", dir_flags(), Mode::empty()).map_err(errno_io)?;
+    let raw = copy.into_raw_fd();
+    let dir = unsafe { fdopendir(raw) };
+    if dir.is_null() {
+        let error = io::Error::last_os_error();
+        drop(unsafe { OwnedFd::from_raw_fd(raw) });
+        return Err(error);
+    }
     let mut entries = Vec::new();
-    for entry in fs::read_dir(&path)? {
-        let entry = entry?;
-        let Ok(name) = entry.file_name().into_string() else {
+    loop {
+        let entry = unsafe { readdir(dir) };
+        if entry.is_null() {
+            break;
+        }
+        let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
+        let Ok(name) = name.to_str() else {
             continue;
         };
-        let is_dir = match fstatat(fd, name.as_str(), AtFlags::empty()) {
+        if name == "." || name == ".." {
+            continue;
+        }
+        let is_dir = match fstatat(fd, name, AtFlags::empty()) {
             Ok(stat) => is_dir_mode(stat.st_mode),
             Err(_) => false,
         };
-        entries.push(DirEntry { name, is_dir });
+        entries.push(DirEntry {
+            name: name.to_string(),
+            is_dir,
+        });
+    }
+    unsafe {
+        closedir(dir);
     }
     Ok(entries)
 }

@@ -34,7 +34,9 @@ fn tree() -> (TempDir, PathBuf) {
 #[test]
 fn test_listing() {
     let (_tmp, root) = tree();
+    let _socket = std::os::unix::net::UnixListener::bind(root.join("server.sock")).unwrap();
     let text = Reader::new(&root, 1000, None).listing(None);
+    assert!(text.contains("server.sock"));
     assert!(text.contains("src/a.py"));
     assert!(!text.contains(".git\n"));
     assert!(!text.contains("out/secret.txt"));
