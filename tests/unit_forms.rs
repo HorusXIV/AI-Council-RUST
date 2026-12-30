@@ -3,7 +3,7 @@ mod common;
 use std::str::FromStr;
 
 use ai_council::models::{
-    ChangeType, DataPolicy, Level, Outcome, Role, TaskContract, TaskKind, TurnResult, parse,
+    ChangeType, DataPolicy, Level, Role, TaskContract, TaskKind, TurnResult, parse,
 };
 use ai_council::orchestrator::forms::{
     self, FormError, MAX_TASKS, Rescue, SCHEMAS, answer, read_advice, read_judgement, read_plan,

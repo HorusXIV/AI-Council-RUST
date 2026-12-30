@@ -482,6 +482,7 @@ pub fn judgement(by: &str, found: &Judgement, review: Option<&Review>) -> String
             let comment = known[&opinion.id];
             let line = comment
                 .line
+                .filter(|line| *line != 0)
                 .map(|line| line.to_string())
                 .unwrap_or_else(|| "?".to_string());
             let place = format!("[{}:{}]({})", comment.path, line, comment.url);
