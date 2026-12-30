@@ -135,13 +135,6 @@ fn optional_text(value: Option<String>) -> Value {
     }
 }
 
-fn optional_float(value: Option<f64>) -> Value {
-    match value {
-        Some(value) => Value::Real(value),
-        None => Value::Null,
-    }
-}
-
 fn insert_row(db: &Database, table: &str, values: &[(&str, Value)]) -> Result<(), DbError> {
     let columns = values
         .iter()
@@ -499,18 +492,16 @@ impl Mailbox {
             "SELECT * FROM messages WHERE task_id = ? ORDER BY created_at, id",
             &[&task_id],
         )?;
-        let mut sent = Vec::with_capacity(rows.len());
-        let mut index = HashMap::new();
+        let mut sent: HashMap<String, Message> = HashMap::with_capacity(rows.len());
         for row in &rows {
             let found = message(row)?;
-            index.insert(found.id.clone(), sent.len());
-            sent.push(found);
+            sent.insert(found.id.clone(), found);
         }
         let mut answered: HashSet<String> = HashSet::new();
         let mut junior_count: i64 = 0;
         let mut premium_count: i64 = 0;
-        for found in &sent {
-            if !self.counts_for_budget(found, &sent, &index, &mut answered) {
+        for found in sent.values() {
+            if !self.counts_for_budget(found, &sent, &mut answered) {
                 continue;
             }
             if (self.reach)(&found.recipient) == Reach::External {
@@ -521,7 +512,7 @@ impl Mailbox {
         }
 
         let reply_key = reply_to.unwrap_or("");
-        let question = index.get(reply_key).map(|position| &sent[*position]);
+        let question = sent.get(reply_key);
         if !answered.contains(reply_key) && Self::is_answer(r#type, sender, recipient, question) {
             return Ok(());
         }
@@ -555,17 +546,15 @@ impl Mailbox {
 
     pub fn counts_for_budget(
         &self,
-        found: &Message,
-        sent: &[Message],
-        index: &HashMap<String, usize>,
+        message: &Message,
+        sent: &HashMap<String, Message>,
         answered: &mut HashSet<String>,
     ) -> bool {
-        if !self.is_agent(&found.sender) || !self.is_agent(&found.recipient) {
+        if !self.is_agent(&message.sender) || !self.is_agent(&message.recipient) {
             return false;
         }
-        let key = found.reply_to.as_deref().unwrap_or("");
-        let question = index.get(key).map(|position| &sent[*position]);
-        let is_answer = Self::is_answer(found.r#type, &found.sender, &found.recipient, question);
+        let question = sent.get(message.reply_to.as_deref().unwrap_or(""));
+        let is_answer = Self::is_answer(message.r#type, &message.sender, &message.recipient, question);
         if question.is_none() || question.is_some_and(|q| answered.contains(&q.id)) || !is_answer {
             return true;
         }
