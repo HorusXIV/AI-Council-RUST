@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use nix::errno::Errno;
 use nix::fcntl::{FcntlArg, OFlag, fcntl};
 use nix::sys::signal::{Signal, kill};
-use nix::unistd::{Pid, pipe2, read};
+use nix::unistd::{Pid, Uid, pipe2, read};
 use serde::de::Deserializer;
 use serde::{Deserialize, Serialize};
 use tokio::io::unix::AsyncFd;
@@ -36,19 +36,36 @@ static OWNED_UNITS: LazyLock<Mutex<HashSet<String>>> =
 
 struct UnitReservation {
     unit: String,
+    _lock_file: fs::File,
 }
 
 impl UnitReservation {
-    fn acquire(unit: &str) -> Option<Self> {
+    fn acquire(unit: &str) -> Result<Self, SandboxUnavailable> {
         let mut owned = OWNED_UNITS
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if owned.insert(unit.to_string()) {
-            Some(Self {
+        if !owned.insert(unit.to_string()) {
+            return Err(SandboxUnavailable::new(
+                format!("unit {unit} already exists"),
+                "",
+            ));
+        }
+        match lock_unit(unit) {
+            Ok(Some(lock_file)) => Ok(Self {
                 unit: unit.to_string(),
-            })
-        } else {
-            None
+                _lock_file: lock_file,
+            }),
+            Ok(None) => {
+                owned.remove(unit);
+                Err(SandboxUnavailable::new(
+                    format!("unit {unit} already exists"),
+                    "",
+                ))
+            }
+            Err(error) => {
+                owned.remove(unit);
+                Err(error)
+            }
         }
     }
 }
@@ -59,6 +76,46 @@ impl Drop for UnitReservation {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         owned.remove(&self.unit);
+    }
+}
+
+fn unit_lock_offset(unit: &str) -> i64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in unit.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    (hash & 0x7fff_ffff_ffff_ffff) as i64 + 1
+}
+
+fn lock_unit(unit: &str) -> Result<Option<fs::File>, SandboxUnavailable> {
+    let path = PathBuf::from("/tmp").join(format!(
+        "ai-council-sandbox-{}.lock",
+        Uid::effective().as_raw()
+    ));
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .open(&path)
+        .map_err(|error| {
+            SandboxUnavailable::new(
+                format!("open {}: {error}", path.display()),
+                "",
+            )
+        })?;
+    let mut lock: nix::libc::flock = unsafe { std::mem::zeroed() };
+    lock.l_type = nix::libc::F_WRLCK as _;
+    lock.l_whence = nix::libc::SEEK_SET as _;
+    lock.l_start = unit_lock_offset(unit);
+    lock.l_len = 1;
+    match fcntl(&file, FcntlArg::F_OFD_SETLK(&lock)) {
+        Ok(_) => Ok(Some(file)),
+        Err(Errno::EAGAIN) | Err(Errno::EACCES) => Ok(None),
+        Err(error) => Err(SandboxUnavailable::new(
+            format!("lock unit {unit}: {error}"),
+            "",
+        )),
     }
 }
 pub const HOME: &str = "/home/worker";
@@ -667,15 +724,7 @@ pub async fn supervise<S: AsRef<OsStr>>(
     if cancel.is_cancelled() {
         return Ok(cancelled_result(started));
     }
-    let _reservation = match UnitReservation::acquire(unit) {
-        Some(reservation) => reservation,
-        None => {
-            return Err(SandboxUnavailable::new(
-                format!("unit {unit} already exists"),
-                "",
-            ));
-        }
-    };
+    let _reservation = UnitReservation::acquire(unit)?;
     let free = tokio::select! {
         biased;
         _ = cancel.cancelled() => return Ok(cancelled_result(started)),
@@ -1020,21 +1069,37 @@ fn systemctl_blocking(args: &[&str]) -> i64 {
 }
 
 fn stat_fields_result(pid: u32) -> io::Result<Option<(char, u32)>> {
-    let stat = match fs::read_to_string(format!("/proc/{pid}/stat")) {
+    let stat = match fs::read(format!("/proc/{pid}/stat")) {
         Ok(stat) => stat,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
-    let Some(end) = stat.rfind(')') else {
+    let Some(end) = stat.iter().rposition(|byte| *byte == b')') else {
         return Ok(None);
     };
-    let mut fields = stat[end + 1..].split_whitespace();
-    let state = fields.next().and_then(|value| value.chars().next());
-    let ppid = fields.next().and_then(|value| value.parse::<u32>().ok());
-    Ok(match (state, ppid) {
-        (Some(state), Some(ppid)) => Some((state, ppid)),
-        _ => None,
-    })
+    let mut fields = stat[end + 1..]
+        .split(|byte| byte.is_ascii_whitespace())
+        .filter(|field| !field.is_empty());
+    let Some(state) = fields.next().and_then(|field| field.first()).copied() else {
+        return Ok(None);
+    };
+    let Some(ppid_bytes) = fields.next() else {
+        return Ok(None);
+    };
+    let mut ppid: u32 = 0;
+    for digit in ppid_bytes {
+        if !digit.is_ascii_digit() {
+            return Ok(None);
+        }
+        let Some(next) = ppid
+            .checked_mul(10)
+            .and_then(|value| value.checked_add(u32::from(digit - b'0')))
+        else {
+            return Ok(None);
+        };
+        ppid = next;
+    }
+    Ok(Some((state as char, ppid)))
 }
 
 fn stat_fields(pid: u32) -> Option<(char, u32)> {
