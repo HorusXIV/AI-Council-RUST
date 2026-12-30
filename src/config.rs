@@ -2,12 +2,11 @@
 
 use std::collections::HashSet;
 use std::env;
-use std::ffi::OsString;
 use std::fmt;
 use std::fs;
 use std::marker::PhantomData;
 use std::ops::Index;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use serde::de::{self, Deserializer, MapAccess, Visitor};
 use serde::ser::SerializeMap;
@@ -75,6 +74,11 @@ impl<V> OrderedMap<V> {
         None
     }
 
+    pub fn remove(&mut self, key: &str) -> Option<V> {
+        let index = self.entries.iter().position(|(name, _)| name == key)?;
+        Some(self.entries.remove(index).1)
+    }
+
     pub fn keys(&self) -> impl Iterator<Item = &String> {
         self.entries.iter().map(|(key, _)| key)
     }
@@ -93,6 +97,14 @@ impl<V> OrderedMap<V> {
 
     pub fn iter_mut(&mut self) -> impl Iterator<Item = (&String, &mut V)> {
         self.entries.iter_mut().map(|(key, value)| (&*key, value))
+    }
+
+    pub fn into_keys(self) -> impl Iterator<Item = String> {
+        self.entries.into_iter().map(|(key, _)| key)
+    }
+
+    pub fn into_values(self) -> impl Iterator<Item = V> {
+        self.entries.into_iter().map(|(_, value)| value)
     }
 }
 
@@ -116,20 +128,36 @@ impl<V> Index<&str> for OrderedMap<V> {
     }
 }
 
-impl<V> FromIterator<(String, V)> for OrderedMap<V> {
-    fn from_iter<I: IntoIterator<Item = (String, V)>>(iter: I) -> Self {
+impl<V> Index<String> for OrderedMap<V> {
+    type Output = V;
+
+    fn index(&self, key: String) -> &V {
+        self.get(&key).expect("key exists in ordered map")
+    }
+}
+
+impl<V> Index<&String> for OrderedMap<V> {
+    type Output = V;
+
+    fn index(&self, key: &String) -> &V {
+        self.get(key).expect("key exists in ordered map")
+    }
+}
+
+impl<V, K: Into<String>> FromIterator<(K, V)> for OrderedMap<V> {
+    fn from_iter<I: IntoIterator<Item = (K, V)>>(iter: I) -> Self {
         let mut map = Self::new();
         for (key, value) in iter {
-            map.insert(key, value);
+            map.insert(key.into(), value);
         }
         map
     }
 }
 
-impl<V> Extend<(String, V)> for OrderedMap<V> {
-    fn extend<I: IntoIterator<Item = (String, V)>>(&mut self, iter: I) {
+impl<V, K: Into<String>> Extend<(K, V)> for OrderedMap<V> {
+    fn extend<I: IntoIterator<Item = (K, V)>>(&mut self, iter: I) {
         for (key, value) in iter {
-            self.insert(key, value);
+            self.insert(key.into(), value);
         }
     }
 }
@@ -495,11 +523,14 @@ impl Staff {
     pub fn new<I, S>(agents: OrderedMap<AgentDef>, unlimited: I) -> Self
     where
         I: IntoIterator<Item = S>,
-        S: Into<String>,
+        S: AsRef<str>,
     {
         Self {
             agents,
-            unlimited: unlimited.into_iter().map(Into::into).collect(),
+            unlimited: unlimited
+                .into_iter()
+                .map(|provider| provider.as_ref().to_string())
+                .collect(),
         }
     }
 
@@ -584,6 +615,15 @@ impl<'a> IntoIterator for &'a Staff {
 
     fn into_iter(self) -> Self::IntoIter {
         Box::new(self.agents.keys())
+    }
+}
+
+impl IntoIterator for Staff {
+    type Item = String;
+    type IntoIter = std::vec::IntoIter<String>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.agents.into_keys().collect::<Vec<_>>().into_iter()
     }
 }
 
@@ -892,24 +932,46 @@ impl Settings {
     }
 }
 
+fn home_dir() -> Option<PathBuf> {
+    if let Some(home) = env::var_os("HOME") {
+        return Some(PathBuf::from(home));
+    }
+    nix::unistd::User::from_uid(nix::unistd::getuid())
+        .ok()
+        .flatten()
+        .map(|user| user.dir)
+}
+
 fn expanduser(path: &Path) -> PathBuf {
-    let text = path.to_string_lossy();
+    let Some(text) = path.to_str() else {
+        return path.to_path_buf();
+    };
     if text == "~" {
-        if let Some(home) = env::var_os("HOME") {
-            return PathBuf::from(home);
+        if let Some(home) = home_dir() {
+            return home;
         }
     } else if let Some(rest) = text.strip_prefix("~/") {
-        if let Some(home) = env::var_os("HOME") {
-            return PathBuf::from(home).join(rest);
+        if let Some(home) = home_dir() {
+            return home.join(rest);
+        }
+    } else if let Some(rest) = text.strip_prefix('~') {
+        let (name, tail) = match rest.split_once('/') {
+            Some((name, tail)) => (name, Some(tail)),
+            None => (rest, None),
+        };
+        if !name.is_empty() {
+            if let Ok(Some(user)) = nix::unistd::User::from_name(name) {
+                return match tail {
+                    Some(tail) => user.dir.join(tail),
+                    None => user.dir,
+                };
+            }
         }
     }
     path.to_path_buf()
 }
 
 fn resolve_path(path: &Path) -> PathBuf {
-    if let Ok(found) = fs::canonicalize(path) {
-        return found;
-    }
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {
@@ -917,31 +979,32 @@ fn resolve_path(path: &Path) -> PathBuf {
             .map(|cwd| cwd.join(path))
             .unwrap_or_else(|_| path.to_path_buf())
     };
-    let mut prefix = absolute.clone();
-    let mut tail: Vec<OsString> = Vec::new();
-    while !prefix.exists() {
-        match prefix.file_name() {
-            Some(name) => {
-                tail.push(name.to_os_string());
-                if !prefix.pop() {
-                    break;
+    if let Ok(found) = fs::canonicalize(&absolute) {
+        return found;
+    }
+    let mut resolved = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::Prefix(prefix) => resolved.push(prefix.as_os_str()),
+            Component::RootDir => resolved.push(Component::RootDir.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            Component::Normal(part) => {
+                let candidate = resolved.join(part);
+                match fs::canonicalize(&candidate) {
+                    Ok(found) => resolved = found,
+                    Err(_) => resolved.push(part),
                 }
             }
-            None => break,
         }
     }
-    let mut resolved = fs::canonicalize(&prefix).unwrap_or(prefix);
-    for part in tail.into_iter().rev() {
-        if part == "." {
-            continue;
-        }
-        if part == ".." {
-            resolved.pop();
-        } else {
-            resolved.push(part);
-        }
+    if resolved.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        resolved
     }
-    resolved
 }
 
 pub fn project_root() -> PathBuf {
@@ -967,13 +1030,17 @@ fn merge(base: Map<String, Value>, extra: Map<String, Value>) -> Map<String, Val
     out
 }
 
+fn read_text(path: &Path) -> Result<String, String> {
+    fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
+}
+
 pub fn load(root: Option<&Path>) -> Result<Settings, ConfigError> {
     let root = root
         .map(Path::to_path_buf)
         .unwrap_or_else(project_root);
     let loaded = (|| -> Result<Settings, String> {
         let default_path = root.join("config").join("default.toml");
-        let default_text = fs::read_to_string(&default_path).map_err(|error| error.to_string())?;
+        let default_text = read_text(&default_path)?;
         let values = toml::from_str::<Value>(&default_text).map_err(|error| error.to_string())?;
         let mut map = match values {
             Value::Object(map) => map,
@@ -983,12 +1050,19 @@ pub fn load(root: Option<&Path>) -> Result<Settings, ConfigError> {
         };
         let local_path = root.join("config").join("local.toml");
         if local_path.exists() {
-            let local_text = fs::read_to_string(&local_path).map_err(|error| error.to_string())?;
+            let local_text = read_text(&local_path)?;
             let local = toml::from_str::<Value>(&local_text).map_err(|error| error.to_string())?;
             if let Value::Object(local_map) = local {
                 map = merge(map, local_map);
             } else {
                 return Err("expected a table in local.toml".to_string());
+            }
+        }
+        for reserved in ["root", "agents"] {
+            if map.contains_key(reserved) {
+                return Err(format!(
+                    "Settings() got multiple values for keyword argument '{reserved}'"
+                ));
             }
         }
 
@@ -1003,16 +1077,22 @@ pub fn load(root: Option<&Path>) -> Result<Settings, ConfigError> {
                 })
                 .collect(),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            Err(error) => return Err(error.to_string()),
+            Err(error) => return Err(format!("{}: {error}", agents_dir.display())),
         };
         paths.sort();
         let mut agents = Map::new();
         for path in paths {
-            let text = fs::read_to_string(&path).map_err(|error| error.to_string())?;
+            let text = read_text(&path)?;
             let value = toml::from_str::<Value>(&text).map_err(|error| error.to_string())?;
             let Value::Object(mut object) = value else {
                 return Err(format!("expected a table in {}", path.display()));
             };
+            if object.contains_key("id") {
+                return Err(format!(
+                    "AgentDef() got multiple values for keyword argument 'id' in {}",
+                    path.display()
+                ));
+            }
             let id = path
                 .file_stem()
                 .map(|stem| stem.to_string_lossy().into_owned())
