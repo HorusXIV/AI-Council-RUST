@@ -60,6 +60,10 @@ enum Plan {
         headers: Vec<(String, String)>,
         chunks: Vec<(f64, Vec<u8>)>,
     },
+    Partial {
+        headers: Vec<(String, String)>,
+        body: Vec<u8>,
+    },
     Close,
     Hang {
         started: Rc<Notify>,
@@ -218,6 +222,16 @@ async fn handle_upstream(
                 stream.write_all(&chunk).await?;
                 stream.flush().await?;
             }
+        }
+        Plan::Partial { headers, body } => {
+            let mut head = "HTTP/1.1 200 OK\r\n".to_string();
+            for (name, value) in &headers {
+                head.push_str(&format!("{name}: {value}\r\n"));
+            }
+            head.push_str("connection: close\r\n\r\n");
+            stream.write_all(head.as_bytes()).await?;
+            stream.write_all(&body).await?;
+            stream.flush().await?;
         }
         Plan::Close => {}
         Plan::Hang { started, cancel } => {
@@ -651,6 +665,44 @@ office_test!(test_rejected_key_is_not_retried, |office| {
     let reply = office.ask(body()).await;
     assert_eq!(reply.status, 403);
     assert!(!reply.text().contains(KEY));
+});
+
+office_test!(test_broken_upstream_stream_is_not_a_complete_answer, |office| {
+    let cases = vec![
+        (
+            vec![(
+                "transfer-encoding".to_string(),
+                "chunked".to_string(),
+            )],
+            b"5\r\nhello\r\n".to_vec(),
+        ),
+        (
+            vec![(
+                "content-length".to_string(),
+                "1000".to_string(),
+            )],
+            b"partial".to_vec(),
+        ),
+    ];
+    for (headers, piece) in cases {
+        let headers = headers.clone();
+        office.set_answer(move |_| Plan::Partial {
+            headers: headers.clone(),
+            body: piece.clone(),
+        });
+        let reply = office
+            .ask_result(
+                merge(body(), json!({"stream": true})),
+                "POST",
+                "/v1/chat/completions",
+                &[],
+            )
+            .await;
+        assert!(reply.is_err(), "a broken stream must not look complete");
+        assert_eq!(office.grant.borrow().failures, 1);
+        assert!(office.answers.borrow().is_empty());
+        office.grant.borrow_mut().failures = 0;
+    }
 });
 
 office_test!(test_client_that_hangs_up_frees_its_slot, |office| {

@@ -168,9 +168,10 @@ pub struct Broker {
     servers: RefCell<HashMap<String, ServerEntry>>,
 }
 
-type ResponseBody = UnsyncBoxBody<Bytes, Infallible>;
+type ResponseBody = UnsyncBoxBody<Bytes, std::io::Error>;
 type HttpResponse = Response<ResponseBody>;
 type Monitor = AsyncFd<std::os::unix::net::UnixStream>;
+type Chunk = Result<Bytes, std::io::Error>;
 
 fn build_client(read_timeout: f64) -> reqwest::Client {
     reqwest::Client::builder()
@@ -242,6 +243,10 @@ impl Broker {
                         if server_cancel.is_cancelled() {
                             break;
                         }
+                        tokio::select! {
+                            _ = server_cancel.cancelled() => break,
+                            _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+                        }
                         continue;
                     }
                 };
@@ -282,9 +287,12 @@ impl Broker {
                                 service_cancel.clone(),
                             )
                         });
+                        let mut builder =
+                            hyper::server::conn::http1::Builder::new();
+                        builder.timer(hyper_util::rt::TokioTimer::new());
+                        builder.header_read_timeout(Duration::from_secs(60));
                         let connection =
-                            hyper::server::conn::http1::Builder::new()
-                                .serve_connection(TokioIo::new(stream), service);
+                            builder.serve_connection(TokioIo::new(stream), service);
                         tokio::select! {
                             biased;
                             _ = cancel.cancelled() => {}
@@ -383,7 +391,11 @@ fn json_response(status: u16, payload: &Value) -> HttpResponse {
         .header("content-type", "application/json")
         .header("content-length", length.to_string())
         .header("connection", "close")
-        .body(Full::new(Bytes::from(body)).boxed_unsync())
+        .body(
+            Full::new(Bytes::from(body))
+                .map_err(|never: Infallible| match never {})
+                .boxed_unsync(),
+        )
         .expect("valid response")
 }
 
@@ -392,7 +404,11 @@ fn empty_response(status: u16) -> HttpResponse {
         .status(status)
         .header("content-length", "0")
         .header("connection", "close")
-        .body(Full::new(Bytes::new()).boxed_unsync())
+        .body(
+            Full::new(Bytes::new())
+                .map_err(|never: Infallible| match never {})
+                .boxed_unsync(),
+        )
         .expect("valid response")
 }
 
@@ -617,7 +633,7 @@ async fn handle_request(
     };
 
     let (start_tx, mut start_rx) = oneshot::channel();
-    let (chunk_tx, chunk_rx) = mpsc::channel::<Bytes>(1);
+    let (chunk_tx, chunk_rx) = mpsc::channel::<Chunk>(1);
     let task = tokio::task::spawn_local(forward(
         shared.clone(),
         grant.clone(),
@@ -682,7 +698,7 @@ enum Start {
 }
 
 struct ChannelBody {
-    rx: mpsc::Receiver<Bytes>,
+    rx: mpsc::Receiver<Chunk>,
     cancel: CancellationToken,
     monitor_cancel: CancellationToken,
     monitor_abort: Option<AbortHandle>,
@@ -700,14 +716,17 @@ impl Drop for ChannelBody {
 
 impl Body for ChannelBody {
     type Data = Bytes;
-    type Error = Infallible;
+    type Error = std::io::Error;
 
     fn poll_frame(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
-    ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+    ) -> Poll<Option<Result<Frame<Bytes>, std::io::Error>>> {
         match self.rx.poll_recv(cx) {
-            Poll::Ready(Some(bytes)) => Poll::Ready(Some(Ok(Frame::data(bytes)))),
+            Poll::Ready(Some(Ok(bytes))) => {
+                Poll::Ready(Some(Ok(Frame::data(bytes))))
+            }
+            Poll::Ready(Some(Err(error))) => Poll::Ready(Some(Err(error))),
             Poll::Ready(None) => Poll::Ready(None),
             Poll::Pending => Poll::Pending,
         }
@@ -775,12 +794,21 @@ fn retry_after_seconds(value: &str) -> Option<f64> {
     value.parse::<f64>().ok()
 }
 
+async fn abort_chunk(chunk_tx: &mpsc::Sender<Chunk>) {
+    let _ = chunk_tx
+        .send(Err(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "the model service did not finish its answer",
+        )))
+        .await;
+}
+
 async fn forward(
     shared: Rc<BrokerShared>,
     grant: Rc<RefCell<Grant>>,
     payload: Value,
     mut start_tx: Option<oneshot::Sender<Start>>,
-    chunk_tx: mpsc::Sender<Bytes>,
+    chunk_tx: mpsc::Sender<Chunk>,
     cancel: CancellationToken,
 ) {
     let limiter = shared.limiter.clone();
@@ -953,7 +981,12 @@ async fn forward(
     loop {
         let next = tokio::select! {
             biased;
-            _ = cancel.cancelled() => return,
+            _ = cancel.cancelled() => {
+                if begun {
+                    abort_chunk(&chunk_tx).await;
+                }
+                return;
+            }
             result = response.chunk() => result,
         };
         match next {
@@ -971,8 +1004,11 @@ async fn forward(
                 meter.borrow_mut().feed(&bytes);
                 let sent = tokio::select! {
                     biased;
-                    _ = cancel.cancelled() => return,
-                    result = chunk_tx.send(bytes) => result,
+                    _ = cancel.cancelled() => {
+                        abort_chunk(&chunk_tx).await;
+                        return;
+                    }
+                    result = chunk_tx.send(Ok(bytes)) => result,
                 };
                 if sent.is_err() {
                     return;
@@ -994,7 +1030,9 @@ async fn forward(
                 );
                 failure(&shared, &grant, detail, None);
                 meter.borrow_mut().nothing();
-                if !begun {
+                if begun {
+                    abort_chunk(&chunk_tx).await;
+                } else {
                     send_start(
                         &mut start_tx,
                         Start::Reply {
