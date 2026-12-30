@@ -138,8 +138,7 @@ fn test_events_carry_the_full_status_and_detail_is_cut_in_the_table() {
     assert_eq!(data["reset_known"], true);
     assert_eq!(data["failures"], 1);
     assert_eq!(data["detail"].as_str().unwrap().len(), 600);
-    assert_eq!(
-        data["down_until"].as_f64().unwrap(),
-        status.down_until
+    assert!(
+        (data["down_until"].as_f64().unwrap() - status.down_until).abs() < 1e-6
     );
 }

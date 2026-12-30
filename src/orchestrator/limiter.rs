@@ -30,22 +30,21 @@ pub fn speed_of(first_token: f64, seconds: f64, tokens: i64) -> Option<f64> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum GrantState {
+enum WaitState {
     Waiting,
-    Granted,
-    Done,
+    Woken,
 }
 
 struct Waiter {
     id: u64,
     sender: oneshot::Sender<()>,
-    state: Rc<Cell<GrantState>>,
+    state: Rc<Cell<WaitState>>,
 }
 
 struct Registration<'a> {
     limiter: &'a SpeedLimiter,
     id: u64,
-    state: Rc<Cell<GrantState>>,
+    state: Rc<Cell<WaitState>>,
     armed: bool,
 }
 
@@ -54,10 +53,7 @@ impl Drop for Registration<'_> {
         if !self.armed {
             return;
         }
-        if self.state.get() == GrantState::Granted {
-            self.limiter.in_flight.set(self.limiter.in_flight.get() - 1);
-            self.limiter.notify_all();
-        } else {
+        if self.state.get() == WaitState::Waiting {
             let mut queue = self.limiter.queue.lock().expect("limiter queue");
             if let Some(index) = queue.iter().position(|waiter| waiter.id == self.id) {
                 queue.remove(index);
@@ -172,21 +168,13 @@ impl SpeedLimiter {
 
     fn notify_all(&self) {
         let mut queue = self.queue.lock().expect("limiter queue");
-        while !queue.is_empty() {
-            if !self.can_acquire() {
-                break;
-            }
-            let waiter = queue.pop_front().expect("front waiter");
+        let waiters: Vec<Waiter> = queue.drain(..).collect();
+        for waiter in waiters {
             if waiter.sender.is_closed() {
                 continue;
             }
-            self.in_flight.set(self.in_flight.get() + 1);
-            waiter.state.set(GrantState::Granted);
-            if waiter.sender.send(()).is_err() {
-                self.in_flight.set(self.in_flight.get() - 1);
-                waiter.state.set(GrantState::Waiting);
-                break;
-            }
+            waiter.state.set(WaitState::Woken);
+            let _ = waiter.sender.send(());
         }
     }
 
@@ -209,7 +197,7 @@ impl SpeedLimiter {
                 self.next_id.set(id + 1);
                 let (sender, waiting) = oneshot::channel();
                 receiver = waiting;
-                state = Rc::new(Cell::new(GrantState::Waiting));
+                state = Rc::new(Cell::new(WaitState::Waiting));
                 queue.push_back(Waiter {
                     id,
                     sender,
@@ -233,18 +221,10 @@ impl SpeedLimiter {
                 biased;
                 result = receiver => {
                     if result.is_ok() {
-                        state.set(GrantState::Done);
                         registration.armed = false;
-                        return Slot { limiter: self };
                     }
                 }
-                _ = tokio::time::sleep(Duration::from_secs_f64(timeout)) => {
-                    if state.get() == GrantState::Granted {
-                        state.set(GrantState::Done);
-                        registration.armed = false;
-                        return Slot { limiter: self };
-                    }
-                }
+                _ = tokio::time::sleep(Duration::from_secs_f64(timeout)) => {}
             }
             drop(registration);
         }

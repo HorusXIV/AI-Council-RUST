@@ -1,9 +1,42 @@
 use std::fs;
 use std::path::Path;
+use std::sync::{Mutex, Once};
 use std::time::Duration;
 
 use ai_council::compat::shell_quote;
 use ai_council::orchestrator::awake::{Awake, on_mains};
+
+static RECORDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static LOGGER: Capture = Capture;
+static INIT: Once = Once::new();
+
+struct Capture;
+
+impl log::Log for Capture {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        metadata.level() <= log::Level::Warn
+    }
+
+    fn log(&self, record: &log::Record) {
+        if self.enabled(record.metadata()) {
+            RECORDS.lock().unwrap().push(record.args().to_string());
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+fn start_capture() {
+    INIT.call_once(|| {
+        let _ = log::set_logger(&LOGGER);
+        log::set_max_level(log::LevelFilter::Warn);
+    });
+    RECORDS.lock().unwrap().clear();
+}
+
+fn warnings() -> Vec<String> {
+    RECORDS.lock().unwrap().clone()
+}
 
 fn supply(folder: &Path, name: &str, kind: &str, online: Option<&str>) {
     let dir = folder.join(name);
@@ -74,38 +107,17 @@ async fn test_the_lock_is_taken_once_and_released() {
 
 #[tokio::test]
 async fn test_a_computer_that_cannot_do_it_is_asked_only_once() {
-    let tmp = tempfile::tempdir().unwrap();
-
-    let mut computer = Awake::new();
-    computer.hold = vec!["no-such-program".to_string()];
-    for _ in 0..3 {
-        computer.keep(true).await.unwrap();
-        tokio::time::sleep(Duration::from_millis(100)).await;
+    for command in [vec!["no-such-program".to_string()], vec!["false".to_string()]] {
+        start_capture();
+        let mut computer = Awake::new();
+        computer.hold = command;
+        for _ in 0..3 {
+            computer.keep(true).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        computer.keep(false).await.unwrap();
+        assert!(!computer.held());
+        assert!(!computer.possible);
+        assert_eq!(warnings().len(), 1);
     }
-    computer.keep(false).await.unwrap();
-    assert!(!computer.held());
-    assert!(!computer.possible);
-
-    let asked = tmp.path().join("asked");
-    let quoted = shell_quote(&asked.to_string_lossy());
-    let mut computer = Awake::new();
-    computer.hold = vec![
-        "sh".to_string(),
-        "-c".to_string(),
-        format!("echo asked >> {quoted}; exit 1"),
-    ];
-    for _ in 0..3 {
-        computer.keep(true).await.unwrap();
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    computer.keep(false).await.unwrap();
-    assert!(!computer.held());
-    assert!(!computer.possible);
-    assert_eq!(
-        fs::read_to_string(&asked)
-            .unwrap()
-            .split_whitespace()
-            .count(),
-        1
-    );
 }

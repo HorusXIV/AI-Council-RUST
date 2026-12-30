@@ -128,6 +128,128 @@ async fn test_a_cancelled_request_never_keeps_a_slot() {
     assert_eq!((limiter.in_flight.get(), limiter.waiting.get()), (0, 0));
 }
 
+
+#[tokio::test]
+async fn test_a_woken_waiter_rechecks_retry_after() {
+    let clock = Clock::new();
+    let limiter = Rc::new(limiter_with_clock(2, &clock));
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until({
+            let limiter = limiter.clone();
+            async move {
+                let first = limiter.slot().await;
+                let second = limiter.slot().await;
+                let acquired = Rc::new(Cell::new(false));
+                let waiter = {
+                    let limiter = limiter.clone();
+                    let acquired = acquired.clone();
+                    tokio::task::spawn_local(async move {
+                        let _slot = limiter.slot().await;
+                        acquired.set(true);
+                    })
+                };
+                tokio::task::yield_now().await;
+                assert_eq!(limiter.waiting.get(), 1);
+                drop(first);
+                limiter.congested(Some(30.0));
+                for _ in 0..5 {
+                    tokio::task::yield_now().await;
+                }
+                assert!(!acquired.get());
+                assert_eq!(limiter.in_flight.get(), 1);
+                clock.t.set(31.0);
+                drop(second);
+                for _ in 0..5 {
+                    tokio::task::yield_now().await;
+                }
+                assert!(acquired.get());
+                waiter.await.unwrap();
+            }
+        })
+        .await;
+    assert_eq!((limiter.in_flight.get(), limiter.waiting.get()), (0, 0));
+}
+
+#[tokio::test]
+async fn test_release_wakes_remaining_waiters_to_record_demand() {
+    let clock = Clock::new();
+    let limiter = Rc::new(limiter_with_clock(1, &clock));
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until({
+            let limiter = limiter.clone();
+            async move {
+                let held = limiter.slot().await;
+                let started = Rc::new(Cell::new(0));
+                let mut handles = Vec::new();
+                for _ in 0..2 {
+                    let limiter = limiter.clone();
+                    let started = started.clone();
+                    handles.push(tokio::task::spawn_local(async move {
+                        let _slot = limiter.slot().await;
+                        started.set(started.get() + 1);
+                        std::future::pending::<()>().await;
+                    }));
+                }
+                for _ in 0..3 {
+                    tokio::task::yield_now().await;
+                }
+                assert_eq!(limiter.waiting.get(), 2);
+                limiter.short.set(false);
+                drop(held);
+                for _ in 0..5 {
+                    tokio::task::yield_now().await;
+                }
+                assert_eq!(started.get(), 1);
+                assert!(limiter.short.get());
+                assert_eq!((limiter.in_flight.get(), limiter.waiting.get()), (1, 1));
+                for handle in handles {
+                    handle.abort();
+                    let _ = handle.await;
+                }
+            }
+        })
+        .await;
+    assert_eq!((limiter.in_flight.get(), limiter.waiting.get()), (0, 0));
+}
+
+#[tokio::test]
+async fn test_release_wakes_waiters_to_recalculate_the_retry_delay() {
+    let limiter = Rc::new(SpeedLimiter::new(1));
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until({
+            let limiter = limiter.clone();
+            async move {
+                let held = limiter.slot().await;
+                let acquired = Rc::new(Cell::new(false));
+                let waiter = {
+                    let limiter = limiter.clone();
+                    let acquired = acquired.clone();
+                    tokio::task::spawn_local(async move {
+                        let _slot = limiter.slot().await;
+                        acquired.set(true);
+                    })
+                };
+                tokio::task::yield_now().await;
+                assert_eq!(limiter.waiting.get(), 1);
+                limiter.congested(Some(0.05));
+                drop(held);
+                tokio::time::timeout(Duration::from_secs(1), async {
+                    while !acquired.get() {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .expect("the waiter recalculates the delay instead of sleeping five seconds");
+                waiter.await.unwrap();
+            }
+        })
+        .await;
+    assert_eq!((limiter.in_flight.get(), limiter.waiting.get()), (0, 0));
+}
+
 #[tokio::test]
 async fn test_waiting_callers_are_served_in_order() {
     let clock = Clock::new();
