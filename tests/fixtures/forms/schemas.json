@@ -1,0 +1,308 @@
+{
+  "review": {
+    "type": "object",
+    "properties": {
+      "verdict": {
+        "type": "string",
+        "enum": [
+          "approve",
+          "changes"
+        ]
+      },
+      "findings": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "file": {
+              "type": "string"
+            },
+            "line": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "problem": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "file",
+            "line",
+            "problem"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "required": [
+      "verdict",
+      "findings"
+    ],
+    "additionalProperties": false
+  },
+  "plan": {
+    "type": "object",
+    "properties": {
+      "summary": {
+        "type": "string"
+      },
+      "decisions": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "title",
+            "reason"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "tasks": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "key": {
+              "type": "string"
+            },
+            "objective": {
+              "type": "string"
+            },
+            "specification": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "implement",
+                "test",
+                "document",
+                "research"
+              ]
+            },
+            "change": {
+              "type": "string",
+              "enum": [
+                "feat",
+                "fix",
+                "refactor",
+                "docs",
+                "test",
+                "chore"
+              ]
+            },
+            "permitted_paths": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "checks": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "acceptance_criteria": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "risk": {
+              "type": "string",
+              "enum": [
+                "low",
+                "medium",
+                "high"
+              ]
+            },
+            "depends_on": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "key",
+            "objective",
+            "specification",
+            "kind",
+            "change",
+            "permitted_paths",
+            "checks",
+            "acceptance_criteria",
+            "risk",
+            "depends_on"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "required": [
+      "summary",
+      "decisions",
+      "tasks"
+    ],
+    "additionalProperties": false
+  },
+  "advice": {
+    "type": "object",
+    "properties": {
+      "advice": {
+        "type": "string"
+      },
+      "needs_person": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "advice",
+      "needs_person"
+    ],
+    "additionalProperties": false
+  },
+  "rescue": {
+    "type": "object",
+    "properties": {
+      "explanation": {
+        "type": "string"
+      },
+      "files": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "content": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "path",
+            "content"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "edits": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "old": {
+              "type": "string"
+            },
+            "new": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "path",
+            "old",
+            "new"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "checks": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "required": [
+      "explanation",
+      "files",
+      "edits",
+      "checks"
+    ],
+    "additionalProperties": false
+  },
+  "judge": {
+    "type": "object",
+    "properties": {
+      "decision": {
+        "type": "string",
+        "enum": [
+          "merge",
+          "merge_after_fixes",
+          "show_fixes",
+          "person"
+        ]
+      },
+      "reason": {
+        "type": "string"
+      },
+      "comments": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "integer"
+            },
+            "valid": {
+              "type": "boolean"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "valid",
+            "reason"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "fixes": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "type": "string"
+            },
+            "instructions": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "title",
+            "instructions"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "required": [
+      "decision",
+      "reason",
+      "comments",
+      "fixes"
+    ],
+    "additionalProperties": false
+  }
+}
