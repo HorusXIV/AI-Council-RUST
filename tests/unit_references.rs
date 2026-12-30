@@ -407,6 +407,92 @@ async fn test_a_tracked_nested_repository_gives_only_its_followed_files() {
 }
 
 #[tokio::test]
+async fn test_a_gitlink_without_git_metadata_does_not_copy_local_files() {
+    local(async {
+        let tmp = tempfile::tempdir().unwrap();
+        let outer = repo(tmp.path());
+        fs::write(outer.join("keep.txt"), "keep").unwrap();
+        let inner = outer.join("inner");
+        fs::create_dir(&inner).unwrap();
+        sh(&inner, &["init", "-q"]);
+        fs::write(inner.join("tracked.txt"), "tracked").unwrap();
+        sh(&inner, &["add", "tracked.txt"]);
+        sh(
+            &inner,
+            &["-c", "user.name=u", "-c", "user.email=u@x", "commit", "-qm", "inner"],
+        );
+        sh(&outer, &["add", "keep.txt", "inner"]);
+        fs::remove_dir_all(inner.join(".git")).unwrap();
+        fs::write(inner.join("private.txt"), "private").unwrap();
+
+        let taken = take(
+            &[outer],
+            &tmp.path().join("into"),
+            &tmp.path().join("state"),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(taken, vec![expected_taken("repo", 1, &[])]);
+        assert_eq!(
+            copied(&tmp.path().join("into/repo")),
+            files(&[("keep.txt", "keep")])
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_a_subfolder_refused_by_git_is_a_refusal_not_an_ordinary_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let outer = tmp.path().join("outer");
+    let sub = outer.join("sub");
+    fs::create_dir_all(&sub).unwrap();
+    fs::write(outer.join(".git"), "not a gitfile\n").unwrap();
+    fs::write(sub.join("notes.txt"), "notes").unwrap();
+    local(async {
+        let error = take(
+            &[sub],
+            &tmp.path().join("into"),
+            &tmp.path().join("state"),
+        )
+        .await
+        .unwrap_err();
+        assert_refused(error, "invalid gitfile");
+        assert!(!tmp.path().join("into").exists());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_folder_names_use_pythons_word_characters() {
+    local(async {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("Cafe\u{301}");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("f.txt"), "x").unwrap();
+
+        let taken = take(
+            &[folder],
+            &tmp.path().join("into"),
+            &tmp.path().join("state"),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            taken.iter().map(|item| item.name.as_str()).collect::<Vec<_>>(),
+            vec!["Cafe"]
+        );
+        assert_eq!(
+            copied(&tmp.path().join("into/Cafe")),
+            files(&[("f.txt", "x")])
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn test_a_non_utf8_file_in_a_repository_is_reported_as_unprintable() {
     local(async {
         let tmp = tempfile::tempdir().unwrap();

@@ -17,9 +17,7 @@ use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::LazyLock;
-
-use regex::Regex;
+use unicode_general_category::{GeneralCategory, get_general_category};
 
 use crate::compat;
 use crate::security::protected::{CACHES, MAX_FILE_SIZE, SECRET_FILES, has_key, matches};
@@ -32,9 +30,6 @@ pub const INSIDE: &str = "/references";
 pub const MAX_FILES: usize = 20_000;
 pub const MAX_BYTES: usize = 500_000_000;
 const _EXAMPLES: [&str; 3] = [".example", ".sample", ".template"];
-
-static NOT_NAME: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"[^\w.-]+").expect("reference name pattern"));
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
@@ -626,6 +621,43 @@ static CASEFOLD_OVERRIDES: &[(u32, &str)] = &[
     (0x1df7e, "\u{1df7e}"),
 ];
 
+/// Python's `\w`: letters, numbers and the underscore, without marks or join controls.
+fn python_word_char(ch: char) -> bool {
+    ch == '_'
+        || matches!(
+            get_general_category(ch),
+            GeneralCategory::UppercaseLetter
+                | GeneralCategory::LowercaseLetter
+                | GeneralCategory::TitlecaseLetter
+                | GeneralCategory::ModifierLetter
+                | GeneralCategory::OtherLetter
+                | GeneralCategory::DecimalNumber
+                | GeneralCategory::LetterNumber
+                | GeneralCategory::OtherNumber
+        )
+}
+
+/// `re.sub(r"[^\w.-]+", "-", name).strip("-.") or "reference"` with Python's `\w`.
+fn reference_base(name: &str) -> String {
+    let mut cleaned = String::with_capacity(name.len());
+    let mut replaced = false;
+    for ch in name.chars() {
+        if python_word_char(ch) || ch == '.' || ch == '-' {
+            cleaned.push(ch);
+            replaced = false;
+        } else if !replaced {
+            cleaned.push('-');
+            replaced = true;
+        }
+    }
+    let base = cleaned.trim_matches(|ch| ch == '-' || ch == '.');
+    if base.is_empty() {
+        "reference".to_string()
+    } else {
+        base.to_string()
+    }
+}
+
 /// Copy these folders, each under its own name, without anything from `state`.
 pub async fn take<F: AsRef<Path>>(
     folders: &[F],
@@ -653,13 +685,7 @@ pub async fn take_with_limits<F: AsRef<Path>>(
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let cleaned = NOT_NAME.replace_all(&raw_name, "-");
-        let base = cleaned.trim_matches(|ch| ch == '-' || ch == '.').to_string();
-        let base = if base.is_empty() {
-            "reference".to_string()
-        } else {
-            base
-        };
+        let base = reference_base(&raw_name);
         let used: HashSet<String> = done.iter().map(|taken| casefold(&taken.name)).collect();
         let mut name = base.clone();
         let mut n = 1usize;
@@ -668,7 +694,7 @@ pub async fn take_with_limits<F: AsRef<Path>>(
             name = format!("{base}-{n}");
         }
         let mut taken = Taken::new(name.clone());
-        let names: Vec<Vec<u8>> = _files(folder, true, max_files)
+        let names: Vec<Vec<u8>> = _files(folder, true, max_files, false)
             .await?
             .into_iter()
             .filter(|inner| {
@@ -699,10 +725,12 @@ fn _files<'a>(
     folder: &'a Path,
     outermost: bool,
     max_files: usize,
+    git_entry: bool,
 ) -> Pin<Box<dyn Future<Output = Result<Vec<Vec<u8>>, ReferenceError>> + 'a>> {
     Box::pin(async move {
         let (names, from_git) = match _known_to_git(folder, outermost).await? {
             Some(names) => (names, true),
+            None if git_entry => return Ok(Vec::new()),
             None => {
                 let mut entries = Vec::new();
                 for entry in fs::read_dir(folder)? {
@@ -739,7 +767,7 @@ fn _files<'a>(
             // expose untracked files.
             let may_descend = !from_git || is_dir_entry || gitlinks.contains(name);
             if may_descend && inner.is_dir() && !is_symlink(&inner) {
-                for child in _files(&inner, false, max_files).await? {
+                for child in _files(&inner, false, max_files, from_git).await? {
                     let mut combined = name.to_vec();
                     combined.push(b'/');
                     combined.extend_from_slice(&child);
@@ -786,31 +814,29 @@ async fn _known_to_git(
     folder: &Path,
     outermost: bool,
 ) -> Result<Option<Vec<Vec<u8>>>, ReferenceError> {
-    let own = folder.join(".git").exists();
-    if !own {
-        let inside = if outermost {
-            Some(
-                git(
-                    &["rev-parse", "--is-inside-work-tree"],
-                    folder,
-                    Some(&[0, 128]),
-                    None,
-                )
-                .await?,
-            )
-        } else {
-            None
-        };
-        if !inside
-            .as_deref()
-            .is_some_and(|text| text.trim() == "true")
-        {
-            return Ok(None);
-        }
-    }
     let wrap = |error: GitError| {
         ReferenceError::from(ReferenceRefused(format!("{}: {error}", folder.display())))
     };
+    let own = folder.join(".git").exists();
+    if !own {
+        if outermost {
+            match git(
+                &["rev-parse", "--is-inside-work-tree"],
+                folder,
+                None,
+                None,
+            )
+            .await
+            {
+                Ok(said) if said.trim() == "true" => {}
+                Ok(_) => return Ok(None),
+                Err(error) if error.0.contains("not a git repository") => return Ok(None),
+                Err(error) => return Err(wrap(error)),
+            }
+        } else {
+            return Ok(None);
+        }
+    }
     let mut said = git_raw_command(
         &["ls-files", "-z", "--cached", "--deduplicate"],
         folder,
