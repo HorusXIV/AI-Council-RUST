@@ -1,0 +1,480 @@
+{
+  "cases": [
+    {
+      "name": "ok",
+      "done": {
+        "exit_code": 0,
+        "output": "{\"type\":\"text\",\"part\":{\"messageID\":\"m\",\"text\":\"hello\"}}\n",
+        "seconds": 1.0,
+        "timed_out": false
+      },
+      "grant": {
+        "usage": {
+          "requests": 2,
+          "input_tokens": 100,
+          "output_tokens": 20
+        },
+        "failures": 0,
+        "last_failure": "",
+        "exhausted": false,
+        "retry_at": null
+      },
+      "session": "s1",
+      "result": {
+        "outcome": "ok",
+        "text": "hello",
+        "structured": null,
+        "session_id": "s1",
+        "usage": {
+          "requests": 2,
+          "input_tokens": 100,
+          "output_tokens": 20
+        },
+        "detail": "",
+        "retry_at": null
+      }
+    },
+    {
+      "name": "ok ignores small failures without error",
+      "done": {
+        "exit_code": 0,
+        "output": "{\"type\":\"text\",\"part\":{\"messageID\":\"m\",\"text\":\"hello\"}}\n",
+        "seconds": 1.0,
+        "timed_out": false
+      },
+      "grant": {
+        "usage": {
+          "requests": 2,
+          "input_tokens": 100,
+          "output_tokens": 20
+        },
+        "failures": 2,
+        "last_failure": "HTTP 500 from the model service",
+        "exhausted": false,
+        "retry_at": null
+      },
+      "session": "s1",
+      "result": {
+        "outcome": "ok",
+        "text": "hello",
+        "structured": null,
+        "session_id": "s1",
+        "usage": {
+          "requests": 2,
+          "input_tokens": 100,
+          "output_tokens": 20
+        },
+        "detail": "",
+        "retry_at": null
+      }
+    },
+    {
+      "name": "budget beats everything",
+      "done": {
+        "exit_code": 1,
+        "output": "{\"type\":\"error\",\"error\":\"bad\"}\n",
+        "seconds": 1.0,
+        "timed_out": true
+      },
+      "grant": {
+        "usage": {
+          "requests": 2,
+          "input_tokens": 100,
+          "output_tokens": 20
+        },
+        "failures": 9,
+        "last_failure": "the model service rejected the API key",
+        "exhausted": true,
+        "retry_at": 123.0
+      },
+      "session": "s1",
+      "result": {
+        "outcome": "budget",
+        "text": "",
+        "structured": null,
+        "session_id": "s1",
+        "usage": {
+          "requests": 2,
+          "input_tokens": 100,
+          "output_tokens": 20
+        },
+        "detail": "the inference budget of the task is used up",
+        "retry_at": null
+      }
+    },
+    {
+      "name": "auth on API key rejection with failed exit",
+      "done": {
+        "exit_code": 1,
+        "output": "partial",
+        "seconds": 1.0,
+        "timed_out": false
+      },
+      "grant": {
+        "usage": {
+          "requests": 2,
+          "input_tokens": 100,
+          "output_tokens": 20
+        },
+        "failures": 6,
+        "last_failure": "the model service rejected the API key",
+        "exhausted": false,
+        "retry_at": 123.5
+      },
+      "session": "s1",
+      "result": {
+        "outcome": "auth",
+        "text": "",
+        "structured": null,
+        "session_id": "s1",
+        "usage": {
+          "requests": 2,
+          "input_tokens": 100,
+          "output_tokens": 20
+        },
+        "detail": "the model service rejected the API key",
+        "retry_at": 123.5
+      }
+    },
+    {
+      "name": "auth on API key rejection with error event",
+      "done": {
+        "exit_code": 0,
+        "output": "{\"type\":\"error\",\"error\":\"denied\"}\n",
+        "seconds": 1.0,
+        "timed_out": false
+      },
+      "grant": {
+        "usage": {
+          "requests": 2,
+          "input_tokens": 100,
+          "output_tokens": 20
+        },
+        "failures": 1,
+        "last_failure": "the model service rejected the API key",
+        "exhausted": false,
+        "retry_at": null
+      },
+      "session": "s1",
+      "result": {
+        "outcome": "auth",
+        "text": "",
+        "structured": null,
+        "session_id": "s1",
+        "usage": {
+          "requests": 2,
+          "input_tokens": 100,
+          "output_tokens": 20
+        },
+        "detail": "the model service rejected the API key",
+        "retry_at": null
+      }
+    },
+    {
+      "name": "unavailable after too many failures even with clean exit",
+      "done": {
+        "exit_code": 0,
+        "output": "{\"type\":\"text\",\"part\":{\"messageID\":\"m\",\"text\":\"late\"}}\n",
+        "seconds": 1.0,
+        "timed_out": false
+      },
+      "grant": {
+        "usage": {
+          "requests": 2,
+          "input_tokens": 100,
+          "output_tokens": 20
+        },
+        "failures": 6,
+        "last_failure": "HTTP 503 from the model service",
+        "exhausted": false,
+        "retry_at": 99.0
+      },
+      "session": "s1",
+      "result": {
+        "outcome": "unavailable",
+        "text": "late",
+        "structured": null,
+        "session_id": "s1",
+        "usage": {
+          "requests": 2,
+          "input_tokens": 100,
+          "output_tokens": 20
+        },
+        "detail": "HTTP 503 from the model service",
+        "retry_at": 99.0
+      }
+    },
+    {
+      "name": "failure without error or failed exit does not win",
+      "done": {
+        "exit_code": 0,
+        "output": "{\"type\":\"text\",\"part\":{\"messageID\":\"m\",\"text\":\"ok\"}}\n",
+        "seconds": 1.0,
+        "timed_out": false
+      },
+      "grant": {
+        "usage": {
+          "requests": 2,
+          "input_tokens": 100,
+          "output_tokens": 20
+        },
+        "failures": 1,
+        "last_failure": "HTTP 503 from the model service",
+        "exhausted": false,
+        "retry_at": null
+      },
+      "session": "s1",
+      "result": {
+        "outcome": "ok",
+        "text": "ok",
+        "structured": null,
+        "session_id": "s1",
+        "usage": {
+          "requests": 2,
+          "input_tokens": 100,
+          "output_tokens": 20
+        },
+        "detail": "",
+        "retry_at": null
+      }
+    },
+    {
+      "name": "timeout rounds seconds like python",
+      "done": {
+        "exit_code": 0,
+        "output": "",
+        "seconds": 2.5,
+        "timed_out": true
+      },
+      "grant": {
+        "usage": {
+          "requests": 2,
+          "input_tokens": 100,
+          "output_tokens": 20
+        },
+        "failures": 0,
+        "last_failure": "",
+        "exhausted": false,
+        "retry_at": null
+      },
+      "session": "s1",
+      "result": {
+        "outcome": "timeout",
+        "text": "",
+        "structured": null,
+        "session_id": "s1",
+        "usage": {
+          "requests": 2,
+          "input_tokens": 100,
+          "output_tokens": 20
+        },
+        "detail": "stopped after 2s",
+        "retry_at": null
+      }
+    },
+    {
+      "name": "timeout even when exit code is set if no failure",
+      "done": {
+        "exit_code": -9,
+        "output": "",
+        "seconds": 3.6,
+        "timed_out": true
+      },
+      "grant": {
+        "usage": {
+          "requests": 2,
+          "input_tokens": 100,
+          "output_tokens": 20
+        },
+        "failures": 0,
+        "last_failure": "",
+        "exhausted": false,
+        "retry_at": null
+      },
+      "session": "s1",
+      "result": {
+        "outcome": "timeout",
+        "text": "",
+        "structured": null,
+        "session_id": "s1",
+        "usage": {
+          "requests": 2,
+          "input_tokens": 100,
+          "output_tokens": 20
+        },
+        "detail": "stopped after 4s",
+        "retry_at": null
+      }
+    },
+    {
+      "name": "nonzero exit code is error with tail",
+      "done": {
+        "exit_code": 7,
+        "output": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaTAIL",
+        "seconds": 1.0,
+        "timed_out": false
+      },
+      "grant": {
+        "usage": {
+          "requests": 2,
+          "input_tokens": 100,
+          "output_tokens": 20
+        },
+        "failures": 0,
+        "last_failure": "",
+        "exhausted": false,
+        "retry_at": null
+      },
+      "session": "s1",
+      "result": {
+        "outcome": "error",
+        "text": "",
+        "structured": null,
+        "session_id": "s1",
+        "usage": {
+          "requests": 2,
+          "input_tokens": 100,
+          "output_tokens": 20
+        },
+        "detail": "OpenCode ended with exit code 7: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaTAIL",
+        "retry_at": null
+      }
+    },
+    {
+      "name": "error event is error even with exit 0",
+      "done": {
+        "exit_code": 0,
+        "output": "{\"type\":\"error\",\"error\":{\"message\":\"bad\"}}\n",
+        "seconds": 1.0,
+        "timed_out": false
+      },
+      "grant": {
+        "usage": {
+          "requests": 2,
+          "input_tokens": 100,
+          "output_tokens": 20
+        },
+        "failures": 0,
+        "last_failure": "",
+        "exhausted": false,
+        "retry_at": null
+      },
+      "session": "s1",
+      "result": {
+        "outcome": "error",
+        "text": "",
+        "structured": null,
+        "session_id": "s1",
+        "usage": {
+          "requests": 2,
+          "input_tokens": 100,
+          "output_tokens": 20
+        },
+        "detail": "{\"message\": \"bad\"}",
+        "retry_at": null
+      }
+    },
+    {
+      "name": "no requests is error",
+      "done": {
+        "exit_code": 0,
+        "output": "",
+        "seconds": 1.0,
+        "timed_out": false
+      },
+      "grant": {
+        "usage": {
+          "requests": 0,
+          "input_tokens": 0,
+          "output_tokens": 0
+        },
+        "failures": 0,
+        "last_failure": "",
+        "exhausted": false,
+        "retry_at": null
+      },
+      "session": "s1",
+      "result": {
+        "outcome": "error",
+        "text": "",
+        "structured": null,
+        "session_id": "s1",
+        "usage": {
+          "requests": 0,
+          "input_tokens": 0,
+          "output_tokens": 0
+        },
+        "detail": "OpenCode ended without asking the model anything",
+        "retry_at": null
+      }
+    },
+    {
+      "name": "last 500 characters are taken by character",
+      "done": {
+        "exit_code": 2,
+        "output": "ééééééééééend",
+        "seconds": 1.0,
+        "timed_out": false
+      },
+      "grant": {
+        "usage": {
+          "requests": 2,
+          "input_tokens": 100,
+          "output_tokens": 20
+        },
+        "failures": 0,
+        "last_failure": "",
+        "exhausted": false,
+        "retry_at": null
+      },
+      "session": "s1",
+      "result": {
+        "outcome": "error",
+        "text": "",
+        "structured": null,
+        "session_id": "s1",
+        "usage": {
+          "requests": 2,
+          "input_tokens": 100,
+          "output_tokens": 20
+        },
+        "detail": "OpenCode ended with exit code 2: ééééééééééend",
+        "retry_at": null
+      }
+    },
+    {
+      "name": "session is kept and usage is copied",
+      "done": {
+        "exit_code": 0,
+        "output": "",
+        "seconds": 1.0,
+        "timed_out": false
+      },
+      "grant": {
+        "usage": {
+          "requests": 1,
+          "input_tokens": 5,
+          "output_tokens": 7
+        },
+        "failures": 0,
+        "last_failure": "",
+        "exhausted": false,
+        "retry_at": null
+      },
+      "session": "ses_custom",
+      "result": {
+        "outcome": "ok",
+        "text": "",
+        "structured": null,
+        "session_id": "ses_custom",
+        "usage": {
+          "requests": 1,
+          "input_tokens": 5,
+          "output_tokens": 7
+        },
+        "detail": "",
+        "retry_at": null
+      }
+    }
+  ]
+}
