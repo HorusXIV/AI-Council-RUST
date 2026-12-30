@@ -25,8 +25,8 @@ use hyper::service::service_fn;
 use hyper::{Request, Response};
 use hyper_util::rt::TokioIo;
 use rcgen::{
-    BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose,
-    IsCa, KeyPair, KeyUsagePurpose, SanType,
+    BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa,
+    KeyPair, KeyUsagePurpose, SanType,
 };
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use serde::de::Deserializer;
@@ -35,14 +35,14 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::Mutex;
 use tokio::task::AbortHandle;
-use tokio_rustls::server::TlsStream;
 use tokio_rustls::TlsAcceptor;
+use tokio_rustls::server::TlsStream;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{deserialize_bool, deserialize_string_list, deserialize_table};
 use crate::security::cache::{
-    bytes_body, empty_body, Body, Cache, Headers, HttpRequest, HttpResponse, Transport,
-    TransportError,
+    Body, Cache, Headers, HttpRequest, HttpResponse, Transport, TransportError, bytes_body,
+    empty_body,
 };
 
 pub const SOCKET: &str = "packages.sock";
@@ -177,6 +177,7 @@ pub struct ReqwestTransport {
 }
 
 impl ReqwestTransport {
+    #[allow(deprecated)]
     pub fn new() -> Result<Self, PackagesError> {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let client = reqwest::Client::builder()
@@ -400,6 +401,20 @@ fn sanitize_line(line: &[u8]) -> (Vec<u8>, bool) {
         .and_then(|target| target.parse::<hyper::Uri>().ok())
         .is_some();
     if valid {
+        if target.contains(&b'#') {
+            let mut out = Vec::with_capacity(line.len());
+            out.extend_from_slice(method);
+            out.push(b' ');
+            out.extend(
+                target
+                    .iter()
+                    .map(|byte| if *byte == b'#' { b'?' } else { *byte }),
+            );
+            out.push(b' ');
+            out.extend_from_slice(version);
+            out.extend_from_slice(ending);
+            return (out, connect);
+        }
         return (line.to_vec(), connect);
     }
     let mut out = Vec::with_capacity(line.len() + 32);
@@ -449,6 +464,12 @@ impl<S: AsyncRead + Unpin> AsyncRead for SanitizingIo<S> {
             this.process_lines();
             if this.ready_at < this.ready.len() {
                 continue;
+            }
+            if this.raw.len() > 65536 {
+                return Poll::Ready(Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "line too long",
+                )));
             }
             let mut temp = [0u8; 4096];
             let mut read_buf = ReadBuf::new(&mut temp);
@@ -557,7 +578,9 @@ fn known(hosts: &[String], host: &str) -> Result<String, Refused> {
     if hosts.iter().any(|known| known == host) {
         Ok(host.to_string())
     } else {
-        Err(Refused(format!("{host} is not a registry that is known here")))
+        Err(Refused(format!(
+            "{host} is not a registry that is known here"
+        )))
     }
 }
 
@@ -592,9 +615,7 @@ fn response_from(status: u16, headers: &Headers, body: Body) -> Response<ProxyBo
             builder = builder.header(name, value);
         }
     }
-    builder
-        .body(ProxyBody::new(body))
-        .expect("proxy response")
+    builder.body(ProxyBody::new(body)).expect("proxy response")
 }
 
 fn request_has_body(request: &Request<Incoming>) -> bool {
@@ -696,10 +717,7 @@ async fn handle_request(
             };
             let candidate = if scheme == "http" {
                 let lowered = name.to_lowercase();
-                lowered
-                    .strip_suffix(":80")
-                    .unwrap_or(&lowered)
-                    .to_string()
+                lowered.strip_suffix(":80").unwrap_or(&lowered).to_string()
             } else {
                 target.clone()
             };
@@ -711,10 +729,7 @@ async fn handle_request(
         }
     };
     if method != "GET" && method != "HEAD" {
-        return Ok(refusal(
-            &state.hosts,
-            format!("{method} is not possible"),
-        ));
+        return Ok(refusal(&state.hosts, format!("{method} is not possible")));
     }
     if !path.starts_with('/')
         || path.contains('?')
@@ -774,6 +789,7 @@ async fn handle_request(
     Ok(response_from(answer.status, &headers, body))
 }
 
+#[allow(deprecated)]
 async fn certificates(
     hosts: &[String],
 ) -> Result<(TlsAcceptor, HashMap<String, Vec<u8>>), PackagesError> {

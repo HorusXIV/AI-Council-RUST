@@ -18,6 +18,7 @@ use tokio::net::{TcpListener, TcpStream};
 
 const URL: &str = "https://pypi.org/a.whl";
 
+#[allow(dead_code)]
 #[derive(Clone, Debug)]
 struct Asked {
     method: String,
@@ -45,7 +46,12 @@ struct Registry {
 fn pairs(headers: &[(&str, &str)]) -> Vec<(String, String)> {
     headers
         .iter()
-        .map(|(name, value)| (name.replace('_', "-").to_ascii_lowercase(), value.to_string()))
+        .map(|(name, value)| {
+            (
+                name.replace('_', "-").to_ascii_lowercase(),
+                value.to_string(),
+            )
+        })
         .collect()
 }
 
@@ -160,9 +166,7 @@ async fn serve(mut stream: TcpStream, state: Arc<Mutex<State>>) {
     }
     let total: usize = parts.iter().map(Vec::len).sum();
     let mut head = format!("HTTP/1.1 {status} {}\r\n", reason(status));
-    let has_length = headers
-        .iter()
-        .any(|(name, _)| name == "content-length");
+    let has_length = headers.iter().any(|(name, _)| name == "content-length");
     for (name, value) in &headers {
         head.push_str(&format!("{name}: {value}\r\n"));
     }
@@ -176,10 +180,9 @@ async fn serve(mut stream: TcpStream, state: Arc<Mutex<State>>) {
     }
     for (index, part) in parts.iter().enumerate() {
         if let Some(log) = &log {
-            log.lock().unwrap().push(format!(
-                "sent b'{}'",
-                String::from_utf8_lossy(part)
-            ));
+            log.lock()
+                .unwrap()
+                .push(format!("sent b'{}'", String::from_utf8_lossy(part)));
         }
         if stream.write_all(part).await.is_err() {
             return;
@@ -234,7 +237,9 @@ impl Transport for LocalTransport {
         }
         let method = reqwest::Method::from_bytes(request.method.as_bytes())
             .map_err(|error| TransportError::new(error.to_string()))?;
-        let mut builder = self.client.request(method, format!("{}{}", self.registry.base, path));
+        let mut builder = self
+            .client
+            .request(method, format!("{}{}", self.registry.base, path));
         for (name, value) in request.headers.items() {
             builder = builder.header(name, value);
         }
@@ -383,15 +388,15 @@ async fn test_the_same_file_is_downloaded_once() {
     clock.advance(599.0);
     let second = get(&registry, &folder, &clock, &[]).await;
     assert_eq!(second, first);
-    assert_eq!((first.status, first.body.as_slice()), (200, b"tool".as_slice()));
+    assert_eq!(
+        (first.status, first.body.as_slice()),
+        (200, b"tool".as_slice())
+    );
     assert_eq!(
         first.headers.get("content-type").map(String::as_str),
         Some("a/b")
     );
-    assert_eq!(
-        first.headers.get("x-other").map(String::as_str),
-        Some("1")
-    );
+    assert_eq!(first.headers.get("x-other").map(String::as_str), Some("1"));
     assert_eq!(registry.asked().len(), 1);
 }
 
@@ -400,7 +405,10 @@ async fn test_compressed_content_stays_as_it_is() {
     let registry = Registry::new(
         &[b"\x1f\x8b not really"],
         200,
-        &[("content_encoding", "gzip"), ("cache_control", "max-age=600")],
+        &[
+            ("content_encoding", "gzip"),
+            ("cache_control", "max-age=600"),
+        ],
     )
     .await;
     let temp = tempfile::tempdir().unwrap();
@@ -408,7 +416,10 @@ async fn test_compressed_content_stays_as_it_is() {
     let clock = TestClock::new();
     let first = get(&registry, &folder, &clock, &[]).await;
     let second = get(&registry, &folder, &clock, &[]).await;
-    assert_eq!((first.status, first.body.clone()), (second.status, second.body));
+    assert_eq!(
+        (first.status, first.body.clone()),
+        (second.status, second.body)
+    );
     assert_eq!(first.body, b"\x1f\x8b not really");
     assert_eq!(registry.asked().len(), 1);
 }
@@ -432,37 +443,44 @@ async fn test_what_is_old_is_confirmed() {
     clock.advance(601.0);
     registry.set_status(304);
     let answer = get(&registry, &folder, &clock, &[]).await;
-    assert_eq!((answer.status, answer.body.as_slice()), (200, b"tool".as_slice()));
+    assert_eq!(
+        (answer.status, answer.body.as_slice()),
+        (200, b"tool".as_slice())
+    );
     let asked = registry.asked();
     assert_eq!(
         asked[1].headers.get("if-none-match").map(String::as_str),
         Some("\"1\"")
     );
     assert_eq!(
-        asked[1].headers.get("if-modified-since").map(String::as_str),
+        asked[1]
+            .headers
+            .get("if-modified-since")
+            .map(String::as_str),
         Some("yesterday")
     );
     clock.advance(599.0);
     let answer = get(&registry, &folder, &clock, &[]).await;
-    assert_eq!((answer.status, answer.body.as_slice()), (200, b"tool".as_slice()));
+    assert_eq!(
+        (answer.status, answer.body.as_slice()),
+        (200, b"tool".as_slice())
+    );
     assert_eq!(registry.asked().len(), 2);
 }
 
 #[tokio::test]
 async fn test_without_an_age_it_is_always_confirmed() {
-    let registry = Registry::new(
-        &[b"to", b"ol"],
-        200,
-        &[("etag", "\"1\"")],
-    )
-    .await;
+    let registry = Registry::new(&[b"to", b"ol"], 200, &[("etag", "\"1\"")]).await;
     let temp = tempfile::tempdir().unwrap();
     let folder = temp.path().join("cache");
     let clock = TestClock::new();
     get(&registry, &folder, &clock, &[]).await;
     registry.set_status(304);
     let answer = get(&registry, &folder, &clock, &[]).await;
-    assert_eq!((answer.status, answer.body.as_slice()), (200, b"tool".as_slice()));
+    assert_eq!(
+        (answer.status, answer.body.as_slice()),
+        (200, b"tool".as_slice())
+    );
     assert_eq!(registry.asked().len(), 2);
 }
 
@@ -502,7 +520,10 @@ async fn test_a_package_that_was_removed() {
     registry.set_status(404);
     registry.set_parts(&[b"gone"]);
     let answer = get(&registry, &folder, &clock, &[]).await;
-    assert_eq!((answer.status, answer.body.as_slice()), (404, b"gone".as_slice()));
+    assert_eq!(
+        (answer.status, answer.body.as_slice()),
+        (404, b"gone".as_slice())
+    );
 }
 
 #[tokio::test]
@@ -521,12 +542,7 @@ async fn test_nothing_to_confirm_it_with() {
 
 #[tokio::test]
 async fn test_without_internet_the_kept_one_is_used() {
-    let registry = Registry::new(
-        &[b"to", b"ol"],
-        200,
-        &[("etag", "\"1\"")],
-    )
-    .await;
+    let registry = Registry::new(&[b"to", b"ol"], 200, &[("etag", "\"1\"")]).await;
     let temp = tempfile::tempdir().unwrap();
     let folder = temp.path().join("cache");
     let clock = TestClock::new();
@@ -534,7 +550,10 @@ async fn test_without_internet_the_kept_one_is_used() {
     clock.advance(1_000_000.0);
     registry.set_away(true);
     let answer = get(&registry, &folder, &clock, &[]).await;
-    assert_eq!((answer.status, answer.body.as_slice()), (200, b"tool".as_slice()));
+    assert_eq!(
+        (answer.status, answer.body.as_slice()),
+        (200, b"tool".as_slice())
+    );
     let other = fetch(
         &registry,
         &folder,
@@ -550,12 +569,8 @@ async fn test_without_internet_the_kept_one_is_used() {
 #[tokio::test]
 async fn test_only_whole_files_are_kept() {
     for status in [404u16, 500, 301, 206] {
-        let registry = Registry::new(
-            &[b"to", b"ol"],
-            status,
-            &[("cache_control", "max-age=600")],
-        )
-        .await;
+        let registry =
+            Registry::new(&[b"to", b"ol"], status, &[("cache_control", "max-age=600")]).await;
         let temp = tempfile::tempdir().unwrap();
         let folder = temp.path().join("cache");
         let clock = TestClock::new();
@@ -590,12 +605,8 @@ async fn test_other_requests_go_straight_to_the_registry() {
         ("HEAD", vec![]),
     ];
     for (method, special) in cases {
-        let registry = Registry::new(
-            &[b"to", b"ol"],
-            200,
-            &[("cache_control", "max-age=600")],
-        )
-        .await;
+        let registry =
+            Registry::new(&[b"to", b"ol"], 200, &[("cache_control", "max-age=600")]).await;
         let temp = tempfile::tempdir().unwrap();
         let folder = temp.path().join("cache");
         let clock = TestClock::new();
@@ -616,12 +627,7 @@ async fn test_other_requests_go_straight_to_the_registry() {
 
 #[tokio::test]
 async fn test_what_makes_requests_different() {
-    let registry = Registry::new(
-        &[b"to", b"ol"],
-        200,
-        &[("cache_control", "max-age=600")],
-    )
-    .await;
+    let registry = Registry::new(&[b"to", b"ol"], 200, &[("cache_control", "max-age=600")]).await;
     let temp = tempfile::tempdir().unwrap();
     let folder = temp.path().join("cache");
     let clock = TestClock::new();
@@ -651,12 +657,7 @@ async fn test_what_makes_requests_different() {
 
 #[tokio::test]
 async fn test_what_breaks_off_is_not_kept() {
-    let registry = Registry::new(
-        &[b"to", b"ol"],
-        200,
-        &[("cache_control", "max-age=600")],
-    )
-    .await;
+    let registry = Registry::new(&[b"to", b"ol"], 200, &[("cache_control", "max-age=600")]).await;
     registry.set_broken(true);
     let temp = tempfile::tempdir().unwrap();
     let folder = temp.path().join("cache");
@@ -670,12 +671,7 @@ async fn test_what_breaks_off_is_not_kept() {
 
 #[tokio::test]
 async fn test_a_reader_that_stops_early() {
-    let registry = Registry::new(
-        &[b"to", b"ol"],
-        200,
-        &[("cache_control", "max-age=600")],
-    )
-    .await;
+    let registry = Registry::new(&[b"to", b"ol"], 200, &[("cache_control", "max-age=600")]).await;
     registry.set_slow(true);
     let temp = tempfile::tempdir().unwrap();
     let folder = temp.path().join("cache");
@@ -695,12 +691,7 @@ async fn test_a_reader_that_stops_early() {
 #[tokio::test]
 async fn test_the_body_is_passed_on_while_it_arrives() {
     let log = Arc::new(Mutex::new(Vec::new()));
-    let registry = Registry::new(
-        &[b"1", b"2"],
-        200,
-        &[("cache_control", "max-age=600")],
-    )
-    .await;
+    let registry = Registry::new(&[b"1", b"2"], 200, &[("cache_control", "max-age=600")]).await;
     registry.set_slow(true);
     registry.set_log(Some(log.clone()));
     let temp = tempfile::tempdir().unwrap();
@@ -713,26 +704,17 @@ async fn test_the_body_is_passed_on_while_it_arrives() {
     let mut answer = cache.handle_async_request(request).await.unwrap();
     while let Some(part) = answer.body.next().await {
         let part = part.unwrap();
-        log.lock().unwrap().push(format!(
-            "got b'{}'",
-            String::from_utf8_lossy(&part)
-        ));
+        log.lock()
+            .unwrap()
+            .push(format!("got b'{}'", String::from_utf8_lossy(&part)));
     }
     let seen = log.lock().unwrap().clone();
-    assert_eq!(
-        seen,
-        vec!["sent b'1'", "got b'1'", "sent b'2'", "got b'2'"]
-    );
+    assert_eq!(seen, vec!["sent b'1'", "got b'1'", "sent b'2'", "got b'2'"]);
 }
 
 #[tokio::test]
 async fn test_damaged_files_do_no_harm() {
-    let registry = Registry::new(
-        &[b"to", b"ol"],
-        200,
-        &[("cache_control", "max-age=600")],
-    )
-    .await;
+    let registry = Registry::new(&[b"to", b"ol"], 200, &[("cache_control", "max-age=600")]).await;
     let temp = tempfile::tempdir().unwrap();
     let folder = temp.path().join("cache");
     let clock = TestClock::new();
@@ -741,7 +723,10 @@ async fn test_damaged_files_do_no_harm() {
         fs::write(&file, b"\xff").unwrap();
     }
     let answer = get(&registry, &folder, &clock, &[]).await;
-    assert_eq!((answer.status, answer.body.as_slice()), (200, b"tool".as_slice()));
+    assert_eq!(
+        (answer.status, answer.body.as_slice()),
+        (200, b"tool".as_slice())
+    );
 }
 
 #[tokio::test]
@@ -749,15 +734,13 @@ async fn test_a_folder_that_cannot_be_written() {
     let temp = tempfile::tempdir().unwrap();
     let folder = temp.path().join("cache");
     fs::write(&folder, "a file").unwrap();
-    let registry = Registry::new(
-        &[b"to", b"ol"],
-        200,
-        &[("cache_control", "max-age=600")],
-    )
-    .await;
+    let registry = Registry::new(&[b"to", b"ol"], 200, &[("cache_control", "max-age=600")]).await;
     let clock = TestClock::new();
     let answer = get(&registry, &folder, &clock, &[]).await;
-    assert_eq!((answer.status, answer.body.as_slice()), (200, b"tool".as_slice()));
+    assert_eq!(
+        (answer.status, answer.body.as_slice()),
+        (200, b"tool".as_slice())
+    );
 }
 
 #[tokio::test]
@@ -772,32 +755,18 @@ async fn test_sweeping() {
     let folder = temp.path().join("cache");
     let clock = TestClock::new();
     get(&registry, &folder, &clock, &[]).await;
-    fetch(
-        &registry,
-        &folder,
-        &clock,
-        "GET",
-        &format!("{URL}2"),
-        &[],
-    )
-    .await
-    .unwrap();
+    fetch(&registry, &folder, &clock, "GET", &format!("{URL}2"), &[])
+        .await
+        .unwrap();
     clock.advance(1000.0);
     get(&registry, &folder, &clock, &[]).await;
     assert_eq!(sweep(&folder, clock.now() - 500.0), 1);
     assert_eq!(registry.asked().len(), 2);
     get(&registry, &folder, &clock, &[]).await;
     assert_eq!(registry.asked().len(), 2);
-    fetch(
-        &registry,
-        &folder,
-        &clock,
-        "GET",
-        &format!("{URL}2"),
-        &[],
-    )
-    .await
-    .unwrap();
+    fetch(&registry, &folder, &clock, "GET", &format!("{URL}2"), &[])
+        .await
+        .unwrap();
     assert_eq!(registry.asked().len(), 3);
     assert_eq!(sweep(&folder, clock.now() + 1.0), 2);
     assert!(files(&folder).is_empty());
@@ -806,12 +775,7 @@ async fn test_sweeping() {
 
 #[tokio::test]
 async fn test_sweeping_leaves_a_download_that_is_still_running() {
-    let registry = Registry::new(
-        &[b"to", b"ol"],
-        200,
-        &[("cache_control", "max-age=600")],
-    )
-    .await;
+    let registry = Registry::new(&[b"to", b"ol"], 200, &[("cache_control", "max-age=600")]).await;
     let temp = tempfile::tempdir().unwrap();
     let folder = temp.path().join("cache");
     let clock = TestClock::new();
@@ -826,12 +790,8 @@ async fn test_sweeping_leaves_a_download_that_is_still_running() {
 #[tokio::test]
 async fn test_a_program_can_insist_on_a_new_one() {
     for said in ["no-cache", "max-age=0", "no-transform, no-store"] {
-        let registry = Registry::new(
-            &[b"to", b"ol"],
-            200,
-            &[("cache_control", "max-age=600")],
-        )
-        .await;
+        let registry =
+            Registry::new(&[b"to", b"ol"], 200, &[("cache_control", "max-age=600")]).await;
         let temp = tempfile::tempdir().unwrap();
         let folder = temp.path().join("cache");
         let clock = TestClock::new();
@@ -853,12 +813,7 @@ async fn test_a_program_can_insist_on_a_new_one() {
 
 #[tokio::test]
 async fn test_a_file_that_was_cut_off_is_downloaded_again() {
-    let registry = Registry::new(
-        &[b"to", b"ol"],
-        200,
-        &[("cache_control", "max-age=600")],
-    )
-    .await;
+    let registry = Registry::new(&[b"to", b"ol"], 200, &[("cache_control", "max-age=600")]).await;
     let temp = tempfile::tempdir().unwrap();
     let folder = temp.path().join("cache");
     let clock = TestClock::new();

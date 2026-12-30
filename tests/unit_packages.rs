@@ -11,12 +11,8 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use ai_council::security::cache::{
-    Headers, HttpRequest, HttpResponse, Transport, TransportError,
-};
-use ai_council::security::packages::{
-    CERTIFICATE, MAX_PATH, Packages, Registries, SOCKET,
-};
+use ai_council::security::cache::{Headers, HttpRequest, HttpResponse, Transport, TransportError};
+use ai_council::security::packages::{CERTIFICATE, MAX_PATH, Packages, Registries, SOCKET};
 use async_trait::async_trait;
 use bytes::Bytes;
 use futures_util::stream;
@@ -64,7 +60,10 @@ impl Registry {
     }
 
     fn urls(&self) -> Vec<String> {
-        self.asked().into_iter().map(|request| request.url).collect()
+        self.asked()
+            .into_iter()
+            .map(|request| request.url)
+            .collect()
     }
 }
 
@@ -207,9 +206,9 @@ async fn read_until(
 struct Talked {
     answers: Vec<Vec<u8>>,
     unreachable: HashSet<String>,
-    folder: std::path::PathBuf,
 }
 
+#[allow(deprecated)]
 async fn talk(
     registry: &Rc<Registry>,
     requests: &[String],
@@ -257,8 +256,8 @@ async fn talk(
                     .with_no_client_auth();
                 let connector = TlsConnector::from(Arc::new(config));
                 let hostname = name.unwrap_or_else(|| tunnel.split(':').next().unwrap_or(tunnel));
-                let server_name =
-                    ServerName::try_from(hostname.to_string()).map_err(|error| error.to_string())?;
+                let server_name = ServerName::try_from(hostname.to_string())
+                    .map_err(|error| error.to_string())?;
                 let plain = match stream {
                     TalkStream::Plain(stream) => stream,
                     TalkStream::Tls(_) => unreachable!(),
@@ -306,7 +305,6 @@ async fn talk(
     Ok(Talked {
         answers,
         unreachable: unreachable_values,
-        folder,
     })
 }
 
@@ -390,13 +388,7 @@ async fn test_the_certificate_is_only_for_registries() {
     LocalSet::new()
         .run_until(async {
             let registry = Registry::plain();
-            let talked = talk(
-                &registry,
-                &[],
-                Some("pypi.org:443"),
-                Some("evil.example"),
-            )
-            .await;
+            let talked = talk(&registry, &[], Some("pypi.org:443"), Some("evil.example")).await;
             assert!(talked.is_err());
         })
         .await;
@@ -434,9 +426,7 @@ async fn test_downloads_without_tls_are_asked_for_with_it() {
                 &["Range: bytes=0-3"],
             );
             let again = get("http://PyPI.org:80/b");
-            let talked = talk(&registry, &[wanted, again], None, None)
-                .await
-                .unwrap();
+            let talked = talk(&registry, &[wanted, again], None, None).await.unwrap();
             let answer = &talked.answers[0];
             let again = &talked.answers[1];
             assert!(answer.starts_with(b"HTTP/1.1 200 ") && answer.ends_with(b"\r\n\r\ntool"));
@@ -449,10 +439,7 @@ async fn test_downloads_without_tls_are_asked_for_with_it() {
                 ]
             );
             assert_eq!(
-                registry.asked()[0]
-                    .headers
-                    .get("range")
-                    .map(String::as_str),
+                registry.asked()[0].headers.get("range").map(String::as_str),
                 Some("bytes=0-3")
             );
         })
@@ -462,16 +449,14 @@ async fn test_downloads_without_tls_are_asked_for_with_it() {
 fn refused() -> Vec<String> {
     vec![
         get("/a?stolen=code"),
+        get("/a#stolen=code"),
         get(&format!("/{}", "a".repeat(MAX_PATH))),
         format!("{}code", get_with("/a", &["Content-Length: 4"])),
         format!(
             "{}4\r\ncode\r\n0\r\n\r\n",
             get_with("/a", &["Transfer-Encoding: chunked"])
         ),
-        format!(
-            "{}code",
-            ask("POST", "/a", &["Content-Length: 4"])
-        ),
+        format!("{}code", ask("POST", "/a", &["Content-Length: 4"])),
         ask("DELETE", "/a", &[]),
     ]
 }
@@ -518,7 +503,9 @@ async fn test_what_is_refused_without_a_tunnel() {
             }
             for request in requests {
                 let registry = Registry::plain();
-                let talked = talk(&registry, &[request.clone()], None, None).await.unwrap();
+                let talked = talk(&registry, &[request.clone()], None, None)
+                    .await
+                    .unwrap();
                 assert_eq!(talked.answers.len(), 1);
                 assert!(
                     talked.answers[0].starts_with(b"HTTP/1.1 403 "),
@@ -554,19 +541,13 @@ async fn test_registries_that_do_not_answer_are_noticed() {
             let cases = [
                 (Registry::new(200, &[], true), 502u16),
                 (Registry::new(503, &[], false), 503),
-                (
-                    Registry::new(404, &[("retry-after", "86400")], false),
-                    404,
-                ),
+                (Registry::new(404, &[("retry-after", "86400")], false), 404),
             ];
             for (registry, status) in cases {
                 let request = get_with("http://pypi.org/a", &["Connection: close"]);
                 let talked = talk(&registry, &[request], None, None).await.unwrap();
                 assert!(talked.answers[0].starts_with(format!("HTTP/1.1 {status} ").as_bytes()));
-                assert_eq!(
-                    talked.unreachable,
-                    HashSet::from(["pypi.org".to_string()])
-                );
+                assert_eq!(talked.unreachable, HashSet::from(["pypi.org".to_string()]));
             }
         })
         .await;

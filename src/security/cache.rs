@@ -155,7 +155,7 @@ impl Kept {
         MAX_AGE
             .captures(said)
             .and_then(|found| found.get(1))
-            .and_then(|value| value.as_str().parse::<u64>().ok())
+            .map(|value| value.as_str().parse::<u64>().unwrap_or(u64::MAX))
             .unwrap_or(0)
     }
 }
@@ -249,10 +249,7 @@ impl Transport for Cache {
         let wanted = &request.headers;
         let control = wanted.get("cache-control").unwrap_or("");
         let insists = INSISTS.is_match(control);
-        if request.method != "GET"
-            || insists
-            || SPECIAL.iter().any(|name| wanted.contains(name))
-        {
+        if request.method != "GET" || insists || SPECIAL.iter().any(|name| wanted.contains(name)) {
             return self.behind.handle_async_request(request).await;
         }
         let same = format!(
@@ -330,13 +327,7 @@ struct Keeping {
 }
 
 impl Keeping {
-    fn new(
-        folder: &Path,
-        clock: Clock,
-        key: String,
-        headers: Headers,
-        behind: Body,
-    ) -> Self {
+    fn new(folder: &Path, clock: Clock, key: String, headers: Headers, behind: Body) -> Self {
         let path = folder.join(format!("{key}-{}.body", Uuid::new_v4().simple()));
         let mut file = None;
         if fs::create_dir_all(folder).is_ok() {
