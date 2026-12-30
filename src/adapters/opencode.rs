@@ -9,23 +9,18 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::Duration;
 
 use async_trait::async_trait;
 use serde_json::Value;
-use tokio_util::sync::CancellationToken;
 
 use crate::adapters::base::{Adapter, Turn};
 use crate::compat;
 use crate::config::{OrderedMap, ProviderConfig, Settings};
 use crate::models::{Gauge, Outcome, TurnResult};
 use crate::security::broker::{Broker, Grant, MAX_UPSTREAM_FAILURES};
-use crate::security::packages::{Packages, Way};
 use crate::security::policy::Reach;
-use crate::security::sandbox::{
-    self, Completed, FILES, Limits, Sandbox, SandboxUnavailable,
-};
-use crate::security::tools::search_path;
+use crate::security::sandbox::{self, Completed, FILES, Sandbox};
+use crate::security::supplies::{Supplies, SuppliesError};
 use crate::skills::discover as discover_skills;
 
 pub use crate::skills::{INSIDE as SKILLS_INSIDE, PORT, opencode_config};
@@ -228,8 +223,7 @@ impl Adapter for OpenCodeAdapter {
             };
         };
         let budget = &turn.task.contract.budget;
-        let (max_requests, max_tokens) =
-            budget.allowed(self.provider.reach == Reach::External);
+        let (max_requests, max_tokens) = budget.allowed(self.provider.reach == Reach::External);
         let mut models = HashSet::new();
         models.insert(turn.agent.model.clone());
         let grant = Rc::new(RefCell::new(Grant::new(
@@ -277,17 +271,9 @@ impl Adapter for OpenCodeAdapter {
             }
         }
         let readable: Vec<&str> = near.iter().map(|(inside, _)| inside.as_str()).collect();
-        let rules = opencode_config(
-            &turn.agent.model,
-            turn.writable,
-            &skill_names,
-            &readable,
-        );
-        fs::write(
-            config.join("opencode.json"),
-            compat::json_dumps(&rules),
-        )
-        .expect("write OpenCode configuration");
+        let rules = opencode_config(&turn.agent.model, turn.writable, &skill_names, &readable);
+        fs::write(config.join("opencode.json"), compat::json_dumps(&rules))
+            .expect("write OpenCode configuration");
         let broker_socket = turn.run_dir.join("broker.sock");
 
         let mut readonly: OrderedMap<PathBuf> = OrderedMap::new();
@@ -350,7 +336,7 @@ impl Adapter for OpenCodeAdapter {
         let outcome = self
             .supplies
             .run(
-                &box_,
+                box_,
                 &command,
                 turn.timeout,
                 Some(&turn.log),
@@ -370,7 +356,7 @@ impl Adapter for OpenCodeAdapter {
             };
         }
         match outcome {
-            Err(error) => TurnResult {
+            Err(SuppliesError::Sandbox(error)) => TurnResult {
                 outcome: Outcome::Unavailable,
                 text: String::new(),
                 structured: None,
@@ -379,6 +365,7 @@ impl Adapter for OpenCodeAdapter {
                 detail: error.to_string(),
                 retry_at: None,
             },
+            Err(other) => panic!("{other}"),
             Ok(done) => classify(&done, &grant.borrow(), &session),
         }
     }
@@ -399,9 +386,7 @@ pub fn classify(done: &Completed, grant: &Grant, session: &str) -> TurnResult {
         result.outcome = Outcome::Budget;
         result.detail = "the inference budget of the task is used up".to_string();
     } else if grant.failures != 0
-        && (done.exit_code != 0
-            || !error.is_empty()
-            || grant.failures >= MAX_UPSTREAM_FAILURES)
+        && (done.exit_code != 0 || !error.is_empty() || grant.failures >= MAX_UPSTREAM_FAILURES)
     {
         let rejected = grant.last_failure.contains("API key");
         result.outcome = if rejected {
@@ -413,10 +398,7 @@ pub fn classify(done: &Completed, grant: &Grant, session: &str) -> TurnResult {
         result.retry_at = grant.retry_at;
     } else if done.timed_out {
         result.outcome = Outcome::Timeout;
-        result.detail = format!(
-            "stopped after {}s",
-            compat::round_half_even(done.seconds)
-        );
+        result.detail = format!("stopped after {}s", compat::round_half_even(done.seconds));
     } else if done.exit_code != 0 || !error.is_empty() {
         result.outcome = Outcome::Error;
         result.detail = if !error.is_empty() {
@@ -516,11 +498,9 @@ pub fn parse_events(output: &str) -> (String, String) {
         let kind = event.get("type").and_then(Value::as_str);
         if kind == Some("text") {
             let part = match event.get("part") {
-                Some(value) if truthy(value) => Some(
-                    value
-                        .as_object()
-                        .expect("OpenCode text part is an object"),
-                ),
+                Some(value) if truthy(value) => {
+                    Some(value.as_object().expect("OpenCode text part is an object"))
+                }
                 _ => None,
             };
             let message_id = python_str(part.and_then(|part| part.get("messageID")));
@@ -542,207 +522,4 @@ pub fn parse_events(output: &str) -> (String, String) {
         .map(|(_, parts)| parts.join("\n"))
         .unwrap_or_default();
     (python_strip(&last).to_string(), error)
-}
-
-// A small private copy of `security/supplies.py` until that module is ported: the OpenCode turn needs to run inside
-// the package proxy and report the registries that did not answer.
-const LIST: &str = ".cache/cabal/packages";
-const LIST_AGE: f64 = 7.0 * 86400.0;
-const LIST_PAUSES: [f64; 2] = [20.0, 70.0];
-
-pub struct Supplies {
-    slice: String,
-    folder: PathBuf,
-    packages: Rc<Packages>,
-    listing: Rc<tokio::sync::Mutex<()>>,
-}
-
-impl Supplies {
-    pub fn new(settings: Rc<Settings>) -> Self {
-        let folder = settings.downloads();
-        let packages = Rc::new(Packages::new(
-            settings.packages.clone(),
-            None,
-            Some(folder.join("files")),
-        ));
-        Supplies {
-            slice: settings.slice.clone(),
-            folder,
-            packages,
-            listing: Rc::new(tokio::sync::Mutex::new(())),
-        }
-    }
-
-    pub async fn run(
-        &self,
-        box_: &Sandbox,
-        command: &[String],
-        timeout: f64,
-        log: Option<&Path>,
-        cancel: CancellationToken,
-    ) -> Result<Completed, SandboxUnavailable> {
-        let way = self
-            .packages
-            .way()
-            .await
-            .expect("open the package proxy");
-        let run_box;
-        let box_ref = if way.folder.is_some() {
-            let mut changed = box_.clone();
-            changed.packages = way.folder.clone();
-            changed.layers = self.haskell(&way, box_, cancel.clone()).await?;
-            run_box = changed;
-            &run_box
-        } else {
-            box_
-        };
-        let mut done =
-            sandbox::run(box_ref, command, timeout, &self.slice, log, cancel).await?;
-        let mut unreachable: Vec<String> = way.unreachable().into_iter().collect();
-        unreachable.sort();
-        done.unreachable = unreachable;
-        Ok(done)
-    }
-
-    async fn haskell(
-        &self,
-        way: &Way,
-        box_: &Sandbox,
-        cancel: CancellationToken,
-    ) -> Result<OrderedMap<PathBuf>, SandboxUnavailable> {
-        let mut found = OrderedMap::new();
-        if path_in_tools(&box_.tools, "cabal").is_none() {
-            return Ok(found);
-        }
-        let _guard = self.listing.lock().await;
-        let mut there = haskell_listings(&self.folder);
-        let old = match there.last() {
-            None => true,
-            Some(path) => {
-                let stamp = path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .and_then(|name| name.strip_prefix("haskell-"))
-                    .and_then(|text| text.parse::<i64>().ok())
-                    .unwrap_or(0);
-                crate::models::now() - stamp as f64 > LIST_AGE
-            }
-        };
-        if old && is_haskell(&box_.workspace) {
-            let mut new = self.list(way, &box_.tools, cancel.clone()).await?;
-            if there.is_empty() {
-                for pause in LIST_PAUSES {
-                    if new.is_some() {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_secs_f64(pause)).await;
-                    new = self.list(way, &box_.tools, cancel.clone()).await?;
-                }
-            }
-            if let Some(path) = new {
-                there.push(path);
-            }
-            if there.len() > 2 {
-                let old: Vec<PathBuf> = there[..there.len() - 2].to_vec();
-                let _ = tokio::task::spawn_blocking(move || {
-                    for folder in old {
-                        let _ = fs::remove_dir_all(folder);
-                    }
-                })
-                .await;
-            }
-        }
-        if let Some(last) = there.last() {
-            found.insert(format!("/home/worker/{LIST}"), last.clone());
-        }
-        Ok(found)
-    }
-
-    async fn list(
-        &self,
-        way: &Way,
-        tools: &[String],
-        cancel: CancellationToken,
-    ) -> Result<Option<PathBuf>, SandboxUnavailable> {
-        fs::create_dir_all(&self.folder).expect("create downloads folder");
-        let temp = tempfile::Builder::new()
-            .prefix("new-")
-            .tempdir_in(&self.folder)
-            .expect("create temporary folder");
-        let home = temp.path().join("home");
-        let work = temp.path().join("work");
-        fs::create_dir(&home).expect("create home folder");
-        fs::create_dir(&work).expect("create work folder");
-        let mut box_ = Sandbox::new(&work);
-        box_.home = Some(home.clone());
-        box_.tools = tools.to_vec();
-        box_.packages = way.folder.clone();
-        box_.limits = Limits {
-            file_mb: 4096,
-            ..Limits::default()
-        };
-        let command = vec!["cabal".to_string(), "update".to_string()];
-        let done = sandbox::run(
-            &box_,
-            &command,
-            600.0,
-            &self.slice,
-            None,
-            cancel,
-        )
-        .await?;
-        let listing = home.join(LIST);
-        if done.exit_code != 0 || !listing.is_dir() {
-            let tail: String = done
-                .output
-                .chars()
-                .rev()
-                .take(300)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect();
-            log::warn!("the list of Haskell packages could not be loaded: {tail}");
-            return Ok(None);
-        }
-        let stamp = crate::models::now() as i64;
-        let destination = self.folder.join(format!("haskell-{stamp}"));
-        fs::rename(listing, &destination).expect("keep the list of Haskell packages");
-        Ok(Some(destination))
-    }
-}
-
-fn path_in_tools(tools: &[String], program: &str) -> Option<PathBuf> {
-    let mut paths = search_path(tools);
-    paths.push("/usr/local/bin".to_string());
-    paths.push("/usr/bin".to_string());
-    which_in(program, &paths)
-}
-
-fn haskell_listings(folder: &Path) -> Vec<PathBuf> {
-    let pattern = folder.join("haskell-*[0-9]");
-    let Some(pattern) = pattern.to_str() else {
-        return Vec::new();
-    };
-    let Ok(entries) = glob::glob(pattern) else {
-        return Vec::new();
-    };
-    let mut found: Vec<PathBuf> = entries.filter_map(Result::ok).collect();
-    found.sort();
-    found
-}
-
-fn is_haskell(workspace: &Path) -> bool {
-    for pattern in ["*.cabal", "cabal.project", "*/*.cabal", "*/*/*.cabal"] {
-        let full = workspace.join(pattern);
-        let Some(full) = full.to_str() else {
-            continue;
-        };
-        if let Ok(mut entries) = glob::glob(full) {
-            if entries.next().is_some() {
-                return true;
-            }
-        }
-    }
-    false
 }
