@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::LazyLock;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use fancy_regex::Regex as FancyRegex;
@@ -95,6 +95,8 @@ pub enum GateError {
     Glob(#[from] glob::PatternError),
     #[error(transparent)]
     Store(#[from] StoreError),
+    #[error("cancelled")]
+    Cancelled,
 }
 
 pub struct Gate {
@@ -322,22 +324,17 @@ impl Gate {
             limits: self.limits.clone(),
             ..Sandbox::default()
         };
-        let started = Instant::now();
         let mut done: Option<Completed> = None;
         let mut pauses: Vec<Option<u64>> = OFFLINE.iter().map(|pause| Some(*pause)).collect();
         pauses.push(None);
         for pause in pauses {
             if cancel.is_cancelled() {
-                done = Some(cancelled_completed(started));
-                break;
+                return Err(GateError::Cancelled);
             }
-            {
+            let result = {
                 let _permit = tokio::select! {
                     biased;
-                    _ = cancel.cancelled() => {
-                        done = Some(cancelled_completed(started));
-                        break;
-                    }
+                    _ = cancel.cancelled() => return Err(GateError::Cancelled),
                     permit = self.builds.acquire() => {
                         permit.expect("build semaphore is never closed")
                     }
@@ -351,25 +348,25 @@ impl Gate {
                         None,
                         cancel.clone(),
                     )
-                    .await?;
+                    .await;
+                if cancel.is_cancelled() {
+                    return Err(GateError::Cancelled);
+                }
+                result?
+            };
+            if result.exit_code == 0 || result.unreachable.is_empty() || pause.is_none() {
                 done = Some(result);
-            }
-            let current = done.as_ref().expect("a result was stored");
-            if current.exit_code == 0 || current.unreachable.is_empty() || pause.is_none() {
                 break;
             }
             let pause = pause.expect("pause is Some here");
             log::warn!(
                 "{} cannot be reached; the check is repeated in {} s",
-                current.unreachable.join(", "),
+                result.unreachable.join(", "),
                 pause
             );
             tokio::select! {
                 biased;
-                _ = cancel.cancelled() => {
-                    done = Some(cancelled_completed(started));
-                    break;
-                }
+                _ = cancel.cancelled() => return Err(GateError::Cancelled),
                 _ = self.wait(pause as f64) => {}
             }
         }
@@ -469,18 +466,6 @@ impl Drop for CheckoutCleanup {
                 let _ = workspaces.remove(&job_id, &name).await;
             });
         }
-    }
-}
-
-fn cancelled_completed(started: Instant) -> Completed {
-    let seconds = compat::round_half_even(started.elapsed().as_secs_f64() * 100.0) as f64 / 100.0;
-    Completed {
-        exit_code: -9,
-        output: String::new(),
-        seconds,
-        timed_out: false,
-        truncated: false,
-        unreachable: Vec::new(),
     }
 }
 

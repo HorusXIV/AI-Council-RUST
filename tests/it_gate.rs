@@ -9,10 +9,11 @@ use std::rc::Rc;
 use std::sync::{LazyLock, OnceLock};
 
 use ai_council::models::{Job, Task, ValidationCommand, Violation, parse};
+use ai_council::orchestrator::store::TaskStore;
 use ai_council::security::packages::Registries;
 use ai_council::security::sandbox::{self, Completed, Limits, Sandbox};
 use ai_council::security::supplies::{Supplies, SuppliesError};
-use ai_council::validation::gate::{Gate, OFFLINE, Sleep, SupplyRunner};
+use ai_council::validation::gate::{Gate, GateError, OFFLINE, Sleep, SupplyRunner};
 use ai_council::workspace::Workspaces;
 use async_trait::async_trait;
 use common::base;
@@ -723,6 +724,168 @@ impl SupplyRunner for PendingSupply {
     }
 }
 
+struct CancelAwareSupply {
+    started: Rc<Cell<bool>>,
+}
+
+#[async_trait(?Send)]
+impl SupplyRunner for CancelAwareSupply {
+    async fn run(
+        &self,
+        _box_: &Sandbox,
+        _command: &[String],
+        _timeout: f64,
+        _log: Option<&Path>,
+        cancel: CancellationToken,
+    ) -> Result<Completed, SuppliesError> {
+        self.started.set(true);
+        cancel.cancelled().await;
+        Ok(completed(-9, "", &[]))
+    }
+}
+
+struct StoredFixture {
+    _tmp: TempDir,
+    _db_tmp: TempDir,
+    store: Rc<TaskStore>,
+    job: Job,
+    task: Task,
+    spaces: Rc<Workspaces>,
+    artifacts: PathBuf,
+}
+
+async fn stored_workspace(contract: Value) -> StoredFixture {
+    ensure_person();
+    let tmp = tempfile::tempdir().expect("temporary folder");
+    let source = tmp.path().join("source");
+    base::init_repo(&source, &[("app.py", "x = 1\n")]);
+    let (db_tmp, db) = base::db();
+    let store = Rc::new(base::store(&db));
+    let job = store.create_job(job()).expect("create job");
+    let mut spec = json!({"title": "Change app"});
+    if let (Some(base), Some(extra)) = (spec.as_object_mut(), contract.as_object()) {
+        for (key, value) in extra {
+            base.insert(key.clone(), value.clone());
+        }
+    }
+    let ids = base::add(&store, &job, &[], &[("t", spec)]).expect("add task");
+    let task = store.get(&ids["t"]).expect("task");
+    let spaces = Rc::new(Workspaces::new(tmp.path().join("trees")));
+    fs::create_dir_all(&spaces.root).expect("workspaces root");
+    spaces.create(&job.id, &source).await.expect("create workspace");
+    let tree = spaces.open(&job.id, &task.id).await.expect("open task worktree");
+    fs::write(tree.join("app.py"), "x = 2\n").expect("write app.py");
+    let artifacts = tmp.path().join("artifacts");
+    StoredFixture {
+        _tmp: tmp,
+        _db_tmp: db_tmp,
+        store,
+        job,
+        task,
+        spaces,
+        artifacts,
+    }
+}
+
+#[tokio::test]
+async fn test_cancelling_judge_during_a_command_stores_nothing() {
+    local(async {
+        let _serial = serial().await;
+        let fixture = stored_workspace(json!({"validation": [{"run": "sleep 60"}]})).await;
+        let started = Rc::new(Cell::new(false));
+        let supply = Rc::new(CancelAwareSupply {
+            started: Rc::clone(&started),
+        });
+        let spaces = Rc::clone(&fixture.spaces);
+        let store = Rc::clone(&fixture.store);
+        let job = fixture.job.clone();
+        let task = fixture.task.clone();
+        let artifacts = fixture.artifacts.clone();
+        let cancel = CancellationToken::new();
+        let trigger = cancel.clone();
+        let handle = tokio::task::spawn_local(async move {
+            let gate = Gate::new(
+                Rc::clone(&spaces),
+                artifacts,
+                Rc::new(tokio::sync::Semaphore::new(1)),
+                Limits::default(),
+                supply,
+                None,
+            )
+            .with_store(Rc::clone(&store));
+            gate.judge(&job, &task, "a1", None, cancel).await
+        });
+        let wait = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !started.get() {
+            assert!(
+                tokio::time::Instant::now() <= wait,
+                "the validation command did not start"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        trigger.cancel();
+        let result = handle.await.expect("judge task");
+        assert!(matches!(result, Err(GateError::Cancelled)), "{result:?}");
+        assert_eq!(
+            fixture.store.last_validation(&fixture.task.id).expect("last"),
+            None
+        );
+        assert!(!fixture
+            .spaces
+            .tree(&fixture.job.id, "check-a1")
+            .exists());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_cancelling_judge_during_an_offline_pause_stores_nothing() {
+    local(async {
+        let _serial = serial().await;
+        let fixture = stored_workspace(json!({"validation": [{"run": "fetch"}]})).await;
+        let calls = Rc::new(Cell::new(0));
+        let supply = Rc::new(OfflineSupply {
+            calls: Rc::clone(&calls),
+            away: 99,
+            passed: false,
+        });
+        let cancel = CancellationToken::new();
+        let trigger = cancel.clone();
+        let sleep: Sleep = Rc::new(move |_| {
+            let trigger = trigger.clone();
+            Box::pin(async move {
+                trigger.cancel();
+                std::future::pending::<()>().await;
+            })
+        });
+        let gate = Gate::new(
+            Rc::clone(&fixture.spaces),
+            fixture.artifacts.clone(),
+            Rc::new(tokio::sync::Semaphore::new(1)),
+            Limits::default(),
+            supply,
+            Some(sleep),
+        )
+        .with_store(Rc::clone(&fixture.store));
+        let result = gate
+            .judge(&fixture.job, &fixture.task, "a1", None, cancel)
+            .await;
+
+        assert!(matches!(result, Err(GateError::Cancelled)), "{result:?}");
+        assert_eq!(calls.get(), 1);
+        assert_eq!(
+            fixture.store.last_validation(&fixture.task.id).expect("last"),
+            None
+        );
+        assert!(!fixture
+            .spaces
+            .tree(&fixture.job.id, "check-a1")
+            .exists());
+    })
+    .await;
+}
+
+
 #[tokio::test]
 async fn test_latin1_change_patch_keeps_the_original_bytes() {
     local(async {
@@ -1212,13 +1375,12 @@ async fn test_cancelling_while_repeating_a_check_stops_during_the_pause() {
     }))
     .expect("valid command");
 
-    let result = gate
+    let error = gate
         .run(&job(), &work, &command, cancel)
         .await
-        .expect("run check");
+        .expect_err("cancelled check");
 
-    assert!(!result.passed);
-    assert_eq!(result.exit_code, -9);
+    assert!(matches!(error, GateError::Cancelled), "{error:?}");
     assert_eq!(calls.get(), 1);
 }
 
