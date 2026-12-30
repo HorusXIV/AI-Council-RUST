@@ -7,7 +7,7 @@ use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{LazyLock, Mutex};
@@ -85,18 +85,32 @@ fn unit_lock_offset(unit: &str) -> i64 {
         hash ^= u64::from(*byte);
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
-    (hash & 0x7fff_ffff_ffff_ffff) as i64 + 1
+    (hash & 0x3fff_ffff_ffff_ffff) as i64
+}
+
+fn unit_lock_path() -> PathBuf {
+    let uid = Uid::effective().as_raw();
+    let dir = env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|path| {
+            path.is_absolute()
+                && fs::metadata(path)
+                    .map(|meta| meta.is_dir() && meta.uid() == uid)
+                    .unwrap_or(false)
+        })
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    dir.join(format!("ai-council-sandbox-{uid}.lock"))
 }
 
 fn lock_unit(unit: &str) -> Result<Option<fs::File>, SandboxUnavailable> {
-    let path = PathBuf::from("/tmp").join(format!(
-        "ai-council-sandbox-{}.lock",
-        Uid::effective().as_raw()
-    ));
+    let uid = Uid::effective().as_raw();
+    let path = unit_lock_path();
     let file = fs::OpenOptions::new()
         .create(true)
         .read(true)
         .write(true)
+        .mode(0o600)
+        .custom_flags(nix::libc::O_NOFOLLOW)
         .open(&path)
         .map_err(|error| {
             SandboxUnavailable::new(
@@ -104,6 +118,15 @@ fn lock_unit(unit: &str) -> Result<Option<fs::File>, SandboxUnavailable> {
                 "",
             )
         })?;
+    let meta = file.metadata().map_err(|error| {
+        SandboxUnavailable::new(format!("stat {}: {error}", path.display()), "")
+    })?;
+    if !meta.is_file() || meta.uid() != uid {
+        return Err(SandboxUnavailable::new(
+            format!("unsafe lock file {}", path.display()),
+            "",
+        ));
+    }
     let mut lock: nix::libc::flock = unsafe { std::mem::zeroed() };
     lock.l_type = nix::libc::F_WRLCK as _;
     lock.l_whence = nix::libc::SEEK_SET as _;
@@ -903,6 +926,8 @@ pub async fn supervise<S: AsRef<OsStr>>(
         status.map(exit_code_of).unwrap_or(0)
     };
     if !cancelled
+        && !timed_out
+        && !truncated
         && return_code != 0
         && (text.starts_with("bwrap:") || text.starts_with("Failed to"))
     {
@@ -949,14 +974,14 @@ impl Drop for CleanupGuard {
             return;
         }
         self.armed = false;
+        let _ = systemctl_blocking(&["kill", "--signal=SIGKILL", &self.unit]);
         if let Some(pid) = self.pid {
             if stat_fields(pid).is_some_and(|(_, parent)| parent == std::process::id()) {
                 let _ = kill_tree(pid);
             }
         }
-        let _ = kill_scope_blocking(&self.unit);
-        let _ = systemctl_blocking(&["kill", "--signal=SIGKILL", &self.unit]);
         let _ = systemctl_blocking(&["stop", &self.unit]);
+        let _ = kill_scope_blocking(&self.unit);
     }
 }
 
@@ -1031,9 +1056,8 @@ async fn load_state(unit: &str) -> Result<String, SandboxUnavailable> {
 }
 
 async fn unit_is_free(unit: &str) -> Result<bool, SandboxUnavailable> {
-    let state = tokio::time::timeout(Duration::from_secs(2), load_state(unit)).await;
-    match state {
-        Ok(Ok(value)) if value != "not-found" => Ok(false),
+    match load_state(unit).await {
+        Ok(value) if !value.is_empty() && value != "not-found" => Ok(false),
         _ => Ok(live_scope_pids(unit)?.is_empty()),
     }
 }
@@ -1071,7 +1095,12 @@ fn systemctl_blocking(args: &[&str]) -> i64 {
 fn stat_fields_result(pid: u32) -> io::Result<Option<(char, u32)>> {
     let stat = match fs::read(format!("/proc/{pid}/stat")) {
         Ok(stat) => stat,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error)
+            if error.kind() == io::ErrorKind::NotFound
+                || error.raw_os_error() == Some(nix::libc::ESRCH) =>
+        {
+            return Ok(None);
+        }
         Err(error) => return Err(error),
     };
     let Some(end) = stat.iter().rposition(|byte| *byte == b')') else {
@@ -1167,9 +1196,14 @@ fn live_scope_pids(unit: &str) -> Result<Vec<u32>, SandboxUnavailable> {
         if state == 'Z' || state == 'X' {
             continue;
         }
-        let cgroup = match fs::read_to_string(format!("/proc/{pid}/cgroup")) {
+        let cgroup = match fs::read(format!("/proc/{pid}/cgroup")) {
             Ok(cgroup) => cgroup,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error)
+                if error.kind() == io::ErrorKind::NotFound
+                    || error.raw_os_error() == Some(nix::libc::ESRCH) =>
+            {
+                continue;
+            }
             Err(error) => {
                 return Err(SandboxUnavailable::new(
                     format!("read /proc/{pid}/cgroup: {error}"),
@@ -1177,11 +1211,13 @@ fn live_scope_pids(unit: &str) -> Result<Vec<u32>, SandboxUnavailable> {
                 ));
             }
         };
-        let inside = cgroup.lines().any(|line| {
-            let Some((_, path)) = line.rsplit_once(':') else {
+        let inside = cgroup.split(|byte| *byte == b'\n').any(|line| {
+            let mut parts = line.splitn(3, |byte| *byte == b':');
+            let Some(path) = parts.nth(2) else {
                 return false;
             };
-            path.split('/').any(|part| part == unit)
+            path.split(|byte| *byte == b'/')
+                .any(|part| part == unit.as_bytes())
         });
         if inside {
             found.push(pid);
@@ -1384,7 +1420,7 @@ pub async fn stop(
 /// The hard part of the kill switch: end every sandbox of this installation.
 pub async fn kill_all(slice_: &str) -> Result<(), SandboxUnavailable> {
     let _ = systemctl(&["kill", "--signal=SIGKILL", slice_]).await;
-    let _ = systemctl(&["stop", slice_]).await;
+    let _ = systemctl_with_timeout(&["stop", slice_], Duration::from_secs(10)).await;
     let state = show_property(slice_, "ActiveState").await?;
     if matches!(state.as_str(), "inactive" | "failed" | "not-found") {
         Ok(())

@@ -406,3 +406,71 @@ async fn test_dropping_supervise_ends_the_process_tree() {
         String::from_utf8_lossy(&output.stdout)
     );
 }
+
+#[tokio::test]
+async fn test_supervise_refuses_a_concurrent_call_with_the_same_unit() {
+    use std::time::{Duration, Instant};
+
+    let temp = tempfile::tempdir().expect("create marker folder");
+    let marker = temp.path().join("started");
+    let unit = format!("aic-concurrent-{}.scope", std::process::id());
+    let first_argv = vec![
+        "sh".to_string(),
+        "-c".to_string(),
+        format!("touch '{}'; sleep 30", marker.display()),
+    ];
+    let cancel = CancellationToken::new();
+    let token = cancel.clone();
+    let task_unit = unit.clone();
+    let task = tokio::spawn(async move {
+        supervise(&first_argv, &task_unit, 30.0, 1000, &[], None, token).await
+    });
+    let started = Instant::now();
+    while !marker.exists() {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "first command did not start"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let second_argv = vec!["sh".to_string(), "-c".to_string(), "true".to_string()];
+    let error = supervise(
+        &second_argv,
+        &unit,
+        10.0,
+        1000,
+        &[],
+        None,
+        CancellationToken::new(),
+    )
+    .await
+    .expect_err("concurrent unit was accepted");
+    assert!(
+        error.why.contains("already exists"),
+        "unexpected error: {}",
+        error.why
+    );
+    assert!(!task.is_finished(), "first command stopped early");
+    cancel.cancel();
+    let first = tokio::time::timeout(Duration::from_secs(10), task)
+        .await
+        .expect("first command stopped")
+        .expect("join first command")
+        .expect("cancelled result");
+    assert_eq!(first.exit_code, -9);
+
+    let third_argv = vec!["sh".to_string(), "-c".to_string(), "echo ok".to_string()];
+    let third = supervise(
+        &third_argv,
+        &unit,
+        10.0,
+        1000,
+        &[],
+        None,
+        CancellationToken::new(),
+    )
+    .await
+    .expect("unit reservation was not released");
+    assert_eq!(third.exit_code, 0);
+    assert_eq!(third.output, "ok\n");
+}
