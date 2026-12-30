@@ -8,7 +8,7 @@ use std::marker::PhantomData;
 use std::ops::Index;
 use std::path::{Component, Path, PathBuf};
 
-use serde::de::{self, Deserializer, MapAccess, Visitor};
+use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -200,6 +200,10 @@ impl<'de, V: Deserialize<'de>> Deserialize<'de> for OrderedMap<V> {
     {
         struct OrderedMapVisitor<V>(PhantomData<V>);
 
+        fn wrong<E: de::Error>() -> E {
+            E::custom("Input should be a valid dictionary")
+        }
+
         impl<'de, V: Deserialize<'de>> Visitor<'de> for OrderedMapVisitor<V> {
             type Value = OrderedMap<V>;
 
@@ -214,24 +218,239 @@ impl<'de, V: Deserialize<'de>> Deserialize<'de> for OrderedMap<V> {
                 }
                 Ok(map)
             }
+
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Err(wrong())
+            }
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Err(wrong())
+            }
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Err(wrong())
+            }
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Err(wrong())
+            }
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                Err(wrong())
+            }
+            fn visit_string<E: de::Error>(self, _: String) -> Result<Self::Value, E> {
+                Err(wrong())
+            }
+            fn visit_bytes<E: de::Error>(self, _: &[u8]) -> Result<Self::Value, E> {
+                Err(wrong())
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Err(wrong())
+            }
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Err(wrong())
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, _: A) -> Result<Self::Value, A::Error> {
+                Err(wrong())
+            }
         }
 
-        deserializer.deserialize_map(OrderedMapVisitor(PhantomData))
+        deserializer.deserialize_any(OrderedMapVisitor(PhantomData))
     }
 }
 
-fn deserialize_kind<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
-    let value = String::deserialize(deserializer)?;
-    match value.as_str() {
-        "opencode" | "claude" | "codex" | "antigravity" | "mock" => Ok(value),
-        _ => Err(de::Error::custom(
-            "Input should be 'opencode', 'claude', 'codex', 'antigravity' or 'mock'",
-        )),
+pub(crate) fn deserialize_table<'de, D, T>(deserializer: D, name: &'static str) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct TableVisitor<T> {
+        name: &'static str,
+        marker: PhantomData<T>,
     }
+
+    fn wrong<E: de::Error>(name: &str) -> E {
+        E::custom(format!(
+            "Input should be a valid dictionary or instance of {name}"
+        ))
+    }
+
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for TableVisitor<T> {
+        type Value = T;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(formatter, "a dictionary or instance of {}", self.name)
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<T, A::Error> {
+            T::deserialize(de::value::MapAccessDeserializer::new(map))
+        }
+
+        fn visit_bool<E: de::Error>(self, _: bool) -> Result<T, E> {
+            Err(wrong(self.name))
+        }
+        fn visit_i64<E: de::Error>(self, _: i64) -> Result<T, E> {
+            Err(wrong(self.name))
+        }
+        fn visit_u64<E: de::Error>(self, _: u64) -> Result<T, E> {
+            Err(wrong(self.name))
+        }
+        fn visit_f64<E: de::Error>(self, _: f64) -> Result<T, E> {
+            Err(wrong(self.name))
+        }
+        fn visit_str<E: de::Error>(self, _: &str) -> Result<T, E> {
+            Err(wrong(self.name))
+        }
+        fn visit_string<E: de::Error>(self, _: String) -> Result<T, E> {
+            Err(wrong(self.name))
+        }
+        fn visit_bytes<E: de::Error>(self, _: &[u8]) -> Result<T, E> {
+            Err(wrong(self.name))
+        }
+        fn visit_unit<E: de::Error>(self) -> Result<T, E> {
+            Err(wrong(self.name))
+        }
+        fn visit_none<E: de::Error>(self) -> Result<T, E> {
+            Err(wrong(self.name))
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, _: A) -> Result<T, A::Error> {
+            Err(wrong(self.name))
+        }
+    }
+
+    deserializer.deserialize_any(TableVisitor {
+        name,
+        marker: PhantomData,
+    })
+}
+
+fn bool_parsing_error<E: de::Error>() -> E {
+    E::custom("Input should be a valid boolean, unable to interpret input")
+}
+
+fn coerce_bool<E: de::Error>(value: Value) -> Result<bool, E> {
+    match value {
+        Value::Bool(value) => Ok(value),
+        Value::Number(number) => {
+            if let Some(value) = number.as_i64() {
+                match value {
+                    0 => Ok(false),
+                    1 => Ok(true),
+                    _ => Err(bool_parsing_error()),
+                }
+            } else if let Some(value) = number.as_u64() {
+                match value {
+                    0 => Ok(false),
+                    1 => Ok(true),
+                    _ => Err(bool_parsing_error()),
+                }
+            } else if let Some(value) = number.as_f64() {
+                if value == 0.0 {
+                    Ok(false)
+                } else if value == 1.0 {
+                    Ok(true)
+                } else {
+                    Err(E::custom("Input should be a valid boolean"))
+                }
+            } else {
+                Err(E::custom("Input should be a valid boolean"))
+            }
+        }
+        Value::String(text) => match text.to_ascii_lowercase().as_str() {
+            "0" | "off" | "f" | "false" | "n" | "no" => Ok(false),
+            "1" | "on" | "t" | "true" | "y" | "yes" => Ok(true),
+            _ => Err(bool_parsing_error()),
+        },
+        _ => Err(E::custom("Input should be a valid boolean")),
+    }
+}
+
+pub(crate) fn deserialize_bool<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    coerce_bool(Value::deserialize(deserializer)?)
+}
+
+fn coerce_int_string<E: de::Error>(text: &str) -> Result<i64, E> {
+    let parsing = || E::custom("Input should be a valid integer, unable to parse string as an integer");
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err(parsing());
+    }
+    let (negative, digits) = match trimmed.as_bytes()[0] {
+        b'+' => (false, &trimmed[1..]),
+        b'-' => (true, &trimmed[1..]),
+        _ => (false, trimmed),
+    };
+    if digits.is_empty() {
+        return Err(parsing());
+    }
+    let bytes = digits.as_bytes();
+    let mut clean = String::with_capacity(digits.len());
+    for (index, byte) in bytes.iter().copied().enumerate() {
+        if byte == b'_' {
+            if index == 0
+                || !bytes[index - 1].is_ascii_digit()
+                || index + 1 >= bytes.len()
+                || !bytes[index + 1].is_ascii_digit()
+            {
+                return Err(parsing());
+            }
+        } else if byte.is_ascii_digit() {
+            clean.push(byte as char);
+        } else {
+            return Err(parsing());
+        }
+    }
+    let magnitude = clean.parse::<i128>().unwrap_or(i128::MAX);
+    let signed = if negative {
+        -magnitude
+    } else {
+        magnitude
+    };
+    let value = if signed > i64::MAX as i128 {
+        i64::MAX
+    } else if signed < i64::MIN as i128 {
+        i64::MIN
+    } else {
+        signed as i64
+    };
+    Ok(value)
+}
+
+fn coerce_int<E: de::Error>(value: Value) -> Result<i64, E> {
+    match value {
+        Value::Bool(value) => Ok(if value { 1 } else { 0 }),
+        Value::Number(number) => {
+            if let Some(value) = number.as_i64() {
+                Ok(value)
+            } else if let Some(value) = number.as_u64() {
+                Ok(value.min(i64::MAX as u64) as i64)
+            } else if let Some(value) = number.as_f64() {
+                if !value.is_finite() {
+                    return Err(E::custom("Input should be a finite number"));
+                }
+                if value.fract() != 0.0 {
+                    return Err(E::custom(
+                        "Input should be a valid integer, got a number with a fractional part",
+                    ));
+                }
+                if value > i64::MAX as f64 {
+                    Ok(i64::MAX)
+                } else if value < i64::MIN as f64 {
+                    Ok(i64::MIN)
+                } else {
+                    Ok(value as i64)
+                }
+            } else {
+                Err(E::custom("Input should be a valid integer"))
+            }
+        }
+        Value::String(text) => coerce_int_string(&text),
+        _ => Err(E::custom("Input should be a valid integer")),
+    }
+}
+
+pub(crate) fn deserialize_int<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {
+    coerce_int(Value::deserialize(deserializer)?)
 }
 
 fn deserialize_ge_one<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {
-    let value = i64::deserialize(deserializer)?;
+    let value = deserialize_int(deserializer)?;
     if value < 1 {
         return Err(de::Error::custom(
             "Input should be greater than or equal to 1",
@@ -243,19 +462,21 @@ fn deserialize_ge_one<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i64,
 fn deserialize_option_ge_one<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<i64>, D::Error> {
-    let value = Option::<i64>::deserialize(deserializer)?;
-    if let Some(number) = value {
-        if number < 1 {
-            return Err(de::Error::custom(
-                "Input should be greater than or equal to 1",
-            ));
-        }
+    let value = Value::deserialize(deserializer)?;
+    if value.is_null() {
+        return Ok(None);
     }
-    Ok(value)
+    let number = coerce_int(value)?;
+    if number < 1 {
+        return Err(de::Error::custom(
+            "Input should be greater than or equal to 1",
+        ));
+    }
+    Ok(Some(number))
 }
 
 fn deserialize_builds<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {
-    let value = i64::deserialize(deserializer)?;
+    let value = deserialize_int(deserializer)?;
     if value < 1 {
         return Err(de::Error::custom(
             "Input should be greater than or equal to 1",
@@ -270,7 +491,7 @@ fn deserialize_builds<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i64,
 }
 
 fn deserialize_port<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {
-    let value = i64::deserialize(deserializer)?;
+    let value = deserialize_int(deserializer)?;
     if value < 0 {
         return Err(de::Error::custom(
             "Input should be greater than or equal to 0",
@@ -284,12 +505,126 @@ fn deserialize_port<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i64, D
     Ok(value)
 }
 
+fn coerce_float_string<E: de::Error>(text: &str) -> Result<f64, E> {
+    let parsing = || E::custom("Input should be a valid number, unable to parse string as a number");
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err(parsing());
+    }
+    let mut clean = String::with_capacity(trimmed.len());
+    let mut chars = trimmed.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '_' {
+            let previous_digit = clean.chars().last().is_some_and(|c| c.is_ascii_digit());
+            let next_digit = chars.peek().is_some_and(|c| c.is_ascii_digit());
+            if !previous_digit || !next_digit {
+                return Err(parsing());
+            }
+        } else {
+            clean.push(ch);
+        }
+    }
+    let lower = clean.to_ascii_lowercase();
+    match lower.as_str() {
+        "inf" | "+inf" | "infinity" | "+infinity" => Ok(f64::INFINITY),
+        "-inf" | "-infinity" => Ok(f64::NEG_INFINITY),
+        "nan" | "+nan" | "-nan" => Ok(f64::NAN),
+        _ => clean.parse::<f64>().map_err(|_| parsing()),
+    }
+}
+
+fn coerce_float<E: de::Error>(value: Value) -> Result<f64, E> {
+    match value {
+        Value::Bool(value) => Ok(if value { 1.0 } else { 0.0 }),
+        Value::Number(number) => number
+            .as_f64()
+            .ok_or_else(|| E::custom("Input should be a valid number")),
+        Value::String(text) => coerce_float_string(&text),
+        _ => Err(E::custom("Input should be a valid number")),
+    }
+}
+
+pub(crate) fn deserialize_float<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+    coerce_float(Value::deserialize(deserializer)?)
+}
+
 fn deserialize_gt_zero<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
-    let value = f64::deserialize(deserializer)?;
+    let value = deserialize_float(deserializer)?;
     if !(value > 0.0) {
         return Err(de::Error::custom("Input should be greater than 0"));
     }
     Ok(value)
+}
+
+fn coerce_string<E: de::Error>(value: Value) -> Result<String, E> {
+    match value {
+        Value::String(text) => Ok(text),
+        _ => Err(E::custom("Input should be a valid string")),
+    }
+}
+
+fn deserialize_string<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    coerce_string(Value::deserialize(deserializer)?)
+}
+
+fn deserialize_option_string<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    match Value::deserialize(deserializer)? {
+        Value::Null => Ok(None),
+        value => Ok(Some(coerce_string(value)?)),
+    }
+}
+
+fn coerce_string_list<E: de::Error>(value: Value) -> Result<Vec<String>, E> {
+    match value {
+        Value::Array(items) => items
+            .into_iter()
+            .map(|item| match item {
+                Value::String(text) => Ok(text),
+                _ => Err(E::custom("Input should be a valid string")),
+            })
+            .collect(),
+        _ => Err(E::custom("Input should be a valid list")),
+    }
+}
+
+pub(crate) fn deserialize_string_list<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<String>, D::Error> {
+    coerce_string_list(Value::deserialize(deserializer)?)
+}
+
+fn deserialize_kind<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    match Value::deserialize(deserializer)? {
+        Value::String(value)
+            if matches!(
+                value.as_str(),
+                "opencode" | "claude" | "codex" | "antigravity" | "mock"
+            ) =>
+        {
+            Ok(value)
+        }
+        _ => Err(de::Error::custom(
+            "Input should be 'opencode', 'claude', 'codex', 'antigravity' or 'mock'",
+        )),
+    }
+}
+
+fn deserialize_reach<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Reach, D::Error> {
+    match Value::deserialize(deserializer)? {
+        Value::String(value) => match value.as_str() {
+            "machine" => Ok(Reach::Machine),
+            "fhnw" => Ok(Reach::Fhnw),
+            "external" => Ok(Reach::External),
+            _ => Err(de::Error::custom(
+                "Input should be 'machine', 'fhnw' or 'external'",
+            )),
+        },
+        _ => Err(de::Error::custom(
+            "Input should be 'machine', 'fhnw' or 'external'",
+        )),
+    }
 }
 
 fn default_true() -> bool {
@@ -317,16 +652,17 @@ pub struct ProviderConfig {
 struct ProviderConfigRaw {
     #[serde(deserialize_with = "deserialize_kind")]
     kind: String,
+    #[serde(deserialize_with = "deserialize_reach")]
     reach: Reach,
-    #[serde(default = "default_true")]
+    #[serde(default = "default_true", deserialize_with = "deserialize_bool")]
     enabled: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_option_string")]
     base_url: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_option_string")]
     api_key_file: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_string_list")]
     models: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_option_string")]
     ocr: Option<String>,
     #[serde(default, deserialize_with = "deserialize_option_ge_one")]
     max_turns: Option<i64>,
@@ -336,7 +672,7 @@ struct ProviderConfigRaw {
 
 impl<'de> Deserialize<'de> for ProviderConfig {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let raw = ProviderConfigRaw::deserialize(deserializer)?;
+        let raw: ProviderConfigRaw = deserialize_table(deserializer, "ProviderConfig")?;
         let mut config = Self {
             kind: raw.kind,
             reach: raw.reach,
@@ -432,15 +768,15 @@ struct ConcurrencyRaw {
         deserialize_with = "deserialize_gt_zero"
     )]
     max_load_per_cpu: f64,
-    #[serde(default = "default_min_free_memory_mb")]
+    #[serde(default = "default_min_free_memory_mb", deserialize_with = "deserialize_int")]
     min_free_memory_mb: i64,
-    #[serde(default = "default_min_free_disk_mb")]
+    #[serde(default = "default_min_free_disk_mb", deserialize_with = "deserialize_int")]
     min_free_disk_mb: i64,
 }
 
 impl<'de> Deserialize<'de> for Concurrency {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let raw = ConcurrencyRaw::deserialize(deserializer)?;
+        let raw: ConcurrencyRaw = deserialize_table(deserializer, "Concurrency")?;
         Ok(Self {
             requests: raw.requests,
             builds: raw.builds,
@@ -451,21 +787,31 @@ impl<'de> Deserialize<'de> for Concurrency {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Timing {
-    #[serde(default = "default_lease")]
     pub lease: f64,
-    #[serde(default = "default_heartbeat")]
     pub heartbeat: f64,
-    #[serde(default = "default_tick")]
     pub tick: f64,
-    #[serde(default = "default_premium_batch_window")]
     pub premium_batch_window: f64,
-    #[serde(default = "default_premium_batch_size")]
     pub premium_batch_size: i64,
-    #[serde(default = "default_message_wait")]
     pub message_wait: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TimingRaw {
+    #[serde(default = "default_lease", deserialize_with = "deserialize_float")]
+    lease: f64,
+    #[serde(default = "default_heartbeat", deserialize_with = "deserialize_float")]
+    heartbeat: f64,
+    #[serde(default = "default_tick", deserialize_with = "deserialize_float")]
+    tick: f64,
+    #[serde(default = "default_premium_batch_window", deserialize_with = "deserialize_float")]
+    premium_batch_window: f64,
+    #[serde(default = "default_premium_batch_size", deserialize_with = "deserialize_int")]
+    premium_batch_size: i64,
+    #[serde(default = "default_message_wait", deserialize_with = "deserialize_float")]
+    message_wait: f64,
 }
 
 fn default_lease() -> f64 {
@@ -497,6 +843,20 @@ impl Default for Timing {
             premium_batch_size: default_premium_batch_size(),
             message_wait: default_message_wait(),
         }
+    }
+}
+
+impl<'de> Deserialize<'de> for Timing {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw: TimingRaw = deserialize_table(deserializer, "Timing")?;
+        Ok(Self {
+            lease: raw.lease,
+            heartbeat: raw.heartbeat,
+            tick: raw.tick,
+            premium_batch_window: raw.premium_batch_window,
+            premium_batch_size: raw.premium_batch_size,
+            message_wait: raw.message_wait,
+        })
     }
 }
 
@@ -654,7 +1014,7 @@ impl Default for Computer {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ComputerRaw {
-    #[serde(default = "default_computer_keep_awake")]
+    #[serde(default = "default_computer_keep_awake", deserialize_with = "deserialize_bool")]
     keep_awake: bool,
     #[serde(default = "default_keep_days", deserialize_with = "deserialize_gt_zero")]
     keep_days: f64,
@@ -662,7 +1022,7 @@ struct ComputerRaw {
 
 impl<'de> Deserialize<'de> for Computer {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let raw = ComputerRaw::deserialize(deserializer)?;
+        let raw: ComputerRaw = deserialize_table(deserializer, "Computer")?;
         Ok(Self {
             keep_awake: raw.keep_awake,
             keep_days: raw.keep_days,
@@ -696,31 +1056,42 @@ struct WebRaw {
 
 impl<'de> Deserialize<'de> for Web {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let raw = WebRaw::deserialize(deserializer)?;
+        let raw: WebRaw = deserialize_table(deserializer, "Web")?;
         Ok(Self { port: raw.port })
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct GitHub {
-    #[serde(default)]
     pub enabled: bool,
-    #[serde(default)]
     pub copilot: bool,
     /// None: what is set in your account on GitHub.
-    #[serde(default = "default_review_effort")]
     pub review_effort: Option<String>,
     /// Seconds.
-    #[serde(default = "default_look_every")]
     pub look_every: f64,
-    #[serde(default = "default_wait_for_copilot")]
     pub wait_for_copilot: f64,
-    #[serde(default = "default_wait_for_checks")]
     pub wait_for_checks: f64,
     /// Until then, no checks can also mean: not yet.
-    #[serde(default = "default_checks_appear_within")]
     pub checks_appear_within: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GitHubRaw {
+    #[serde(default, deserialize_with = "deserialize_bool")]
+    enabled: bool,
+    #[serde(default, deserialize_with = "deserialize_bool")]
+    copilot: bool,
+    #[serde(default = "default_review_effort", deserialize_with = "deserialize_option_string")]
+    review_effort: Option<String>,
+    #[serde(default = "default_look_every", deserialize_with = "deserialize_float")]
+    look_every: f64,
+    #[serde(default = "default_wait_for_copilot", deserialize_with = "deserialize_float")]
+    wait_for_copilot: f64,
+    #[serde(default = "default_wait_for_checks", deserialize_with = "deserialize_float")]
+    wait_for_checks: f64,
+    #[serde(default = "default_checks_appear_within", deserialize_with = "deserialize_float")]
+    checks_appear_within: f64,
 }
 
 fn default_review_effort() -> Option<String> {
@@ -753,6 +1124,21 @@ impl Default for GitHub {
     }
 }
 
+impl<'de> Deserialize<'de> for GitHub {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw: GitHubRaw = deserialize_table(deserializer, "GitHub")?;
+        Ok(Self {
+            enabled: raw.enabled,
+            copilot: raw.copilot,
+            review_effort: raw.review_effort,
+            look_every: raw.look_every,
+            wait_for_copilot: raw.wait_for_copilot,
+            wait_for_checks: raw.wait_for_checks,
+            checks_appear_within: raw.checks_appear_within,
+        })
+    }
+}
+
 pub const BALANCED: Mode = Mode {
     low: ReviewNeed::None,
     medium: ReviewNeed::Peer,
@@ -778,6 +1164,42 @@ fn default_modes() -> OrderedMap<Mode> {
 
 fn default_slice() -> String {
     "aicouncil.slice".to_string()
+}
+
+struct StrictMode(Mode);
+
+impl<'de> Deserialize<'de> for StrictMode {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserialize_table(deserializer, "Mode").map(StrictMode)
+    }
+}
+
+struct StrictAgent(AgentDef);
+
+impl<'de> Deserialize<'de> for StrictAgent {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserialize_table(deserializer, "AgentDef").map(StrictAgent)
+    }
+}
+
+fn deserialize_modes<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<OrderedMap<Mode>, D::Error> {
+    let modes: OrderedMap<StrictMode> = OrderedMap::deserialize(deserializer)?;
+    Ok(modes
+        .into_iter()
+        .map(|(key, value)| (key, value.0))
+        .collect())
+}
+
+fn deserialize_agents<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<OrderedMap<AgentDef>, D::Error> {
+    let agents: OrderedMap<StrictAgent> = OrderedMap::deserialize(deserializer)?;
+    Ok(agents
+        .into_iter()
+        .map(|(key, value)| (key, value.0))
+        .collect())
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -818,21 +1240,22 @@ struct SettingsRaw {
     github: GitHub,
     #[serde(default)]
     packages: Registries,
-    #[serde(default = "default_mode")]
+    #[serde(default = "default_mode", deserialize_with = "deserialize_string")]
     mode: String,
-    #[serde(default = "default_modes")]
+    #[serde(default = "default_modes", deserialize_with = "deserialize_modes")]
     modes: OrderedMap<Mode>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_bool")]
     fhnw_allowed: bool,
-    #[serde(default = "default_slice")]
+    #[serde(default = "default_slice", deserialize_with = "deserialize_string")]
     slice: String,
     providers: OrderedMap<ProviderConfig>,
+    #[serde(deserialize_with = "deserialize_agents")]
     agents: OrderedMap<AgentDef>,
 }
 
 impl<'de> Deserialize<'de> for Settings {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let raw = SettingsRaw::deserialize(deserializer)?;
+        let raw: SettingsRaw = deserialize_table(deserializer, "Settings")?;
         let settings = Self {
             root: raw.root,
             concurrency: raw.concurrency,
@@ -1068,14 +1491,22 @@ pub fn load(root: Option<&Path>) -> Result<Settings, ConfigError> {
 
         let agents_dir = root.join("agents");
         let mut paths: Vec<PathBuf> = match fs::read_dir(&agents_dir) {
-            Ok(entries) => entries
-                .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-                .filter(|path| {
-                    path.file_name()
+            Ok(entries) => {
+                let mut paths = Vec::new();
+                for entry in entries {
+                    let entry =
+                        entry.map_err(|error| format!("{}: {error}", agents_dir.display()))?;
+                    let path = entry.path();
+                    if path
+                        .file_name()
                         .and_then(|name| name.to_str())
                         .is_some_and(|name| name.ends_with(".toml"))
-                })
-                .collect(),
+                    {
+                        paths.push(path);
+                    }
+                }
+                paths
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(error) => return Err(format!("{}: {error}", agents_dir.display())),
         };

@@ -2,24 +2,51 @@
 //!
 //! Runs untrusted commands without network, home directory or credentials, and with hard resource limits.
 
+use serde::de::Deserializer;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+use crate::config::{deserialize_float, deserialize_int, deserialize_table};
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Limits {
-    #[serde(default = "default_memory_mb")]
     pub memory_mb: i64,
-    #[serde(default = "default_cpus")]
     pub cpus: f64,
-    #[serde(default = "default_processes")]
     pub processes: i64,
     /// Enough for the list of all Haskell packages.
-    #[serde(default = "default_file_mb")]
     pub file_mb: i64,
-    #[serde(default = "default_tmp_mb")]
     pub tmp_mb: i64,
-    #[serde(default = "default_output_bytes")]
     pub output_bytes: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LimitsRaw {
+    #[serde(default = "default_memory_mb", deserialize_with = "deserialize_int")]
+    memory_mb: i64,
+    #[serde(default = "default_cpus", deserialize_with = "deserialize_float")]
+    cpus: f64,
+    #[serde(default = "default_processes", deserialize_with = "deserialize_int")]
+    processes: i64,
+    #[serde(default = "default_file_mb", deserialize_with = "deserialize_int")]
+    file_mb: i64,
+    #[serde(default = "default_tmp_mb", deserialize_with = "deserialize_int")]
+    tmp_mb: i64,
+    #[serde(default = "default_output_bytes", deserialize_with = "deserialize_int")]
+    output_bytes: i64,
+}
+
+impl<'de> Deserialize<'de> for Limits {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw: LimitsRaw = deserialize_table(deserializer, "Limits")?;
+        Ok(Self {
+            memory_mb: raw.memory_mb,
+            cpus: raw.cpus,
+            processes: raw.processes,
+            file_mb: raw.file_mb,
+            tmp_mb: raw.tmp_mb,
+            output_bytes: raw.output_bytes,
+        })
+    }
 }
 
 fn default_memory_mb() -> i64 {

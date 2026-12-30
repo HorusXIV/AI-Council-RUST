@@ -198,7 +198,33 @@ fn the_default_mode_is_the_one_that_is_shipped() {
 
 #[test]
 fn shipped_configuration_and_agents_load() {
-    let root = project_root();
+    let shipped = project_root();
+    let isolated = tempfile::tempdir().expect("create isolated root");
+    fs::create_dir_all(isolated.path().join("config")).expect("create config");
+    fs::create_dir_all(isolated.path().join("agents")).expect("create agents");
+    fs::copy(
+        shipped.join("config/default.toml"),
+        isolated.path().join("config/default.toml"),
+    )
+    .expect("copy default.toml");
+    for entry in fs::read_dir(shipped.join("agents")).expect("read agents") {
+        let source = entry.expect("agent entry").path();
+        if source
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.ends_with(".toml"))
+        {
+            fs::copy(
+                &source,
+                isolated
+                    .path()
+                    .join("agents")
+                    .join(source.file_name().expect("agent file name")),
+            )
+            .expect("copy agent");
+        }
+    }
+    let root = isolated.path().to_path_buf();
     let settings = load(Some(&root)).expect("load shipped configuration");
     assert_eq!(settings.root, root);
     assert_eq!(settings.mode, "automatic");
@@ -834,4 +860,114 @@ fn staff_set_is_kept_by_type() {
     let staff = Staff::new(agents, members);
     assert_eq!(staff.len(), 7);
     assert!(staff.values().any(|agent| agent.id == "ben"));
+}
+
+#[test]
+fn configuration_coerces_values_like_the_reference() {
+    let root = root();
+    write_agent(root.path(), &[]);
+    fs::write(
+        root.path().join("config/local.toml"),
+        "[web]\nport = \"8080\"\n[providers.p]\nenabled = \"true\"\n",
+    )
+    .expect("write local.toml");
+    let settings = load(Some(root.path())).expect("load coerced values");
+    assert_eq!(settings.web.port, 8080);
+    assert!(settings.providers.get("p").expect("p").enabled);
+
+    let web: Web = parse(json!({"port": "8080"})).expect("string port");
+    assert_eq!(web.port, 8080);
+    let provider: ProviderConfig =
+        parse(json!({"kind": "mock", "reach": "machine", "enabled": "false"}))
+            .expect("string boolean");
+    assert!(!provider.enabled);
+    assert_eq!(
+        parse::<Limits>(json!({"memory_mb": "1024", "cpus": "2.5"})).expect("limits"),
+        Limits {
+            memory_mb: 1024,
+            cpus: 2.5,
+            ..Limits::default()
+        }
+    );
+    assert!(parse::<Registries>(json!({"enabled": "yes"})).unwrap().enabled);
+    assert_eq!(
+        parse::<Timing>(json!({"lease": "90", "premium_batch_size": "5"}))
+            .expect("timing")
+            .lease,
+        90.0
+    );
+    assert!(parse::<Computer>(json!({"keep_awake": "yes"}))
+        .expect("computer")
+        .keep_awake);
+    assert!(parse::<GitHub>(json!({"enabled": "true", "look_every": "30"}))
+        .expect("github")
+        .enabled);
+}
+
+#[test]
+fn configuration_rejects_sequences_and_reports_enum_choices() {
+    for (value, name) in [
+        (json!([8080]), "Web"),
+        (json!(["mock", "machine"]), "ProviderConfig"),
+        (json!([1]), "Limits"),
+        (json!(["x"]), "Registries"),
+    ] {
+        let error = match name {
+            "Web" => parse::<Web>(value).unwrap_err(),
+            "ProviderConfig" => parse::<ProviderConfig>(value).unwrap_err(),
+            "Limits" => parse::<Limits>(value).unwrap_err(),
+            _ => parse::<Registries>(value).unwrap_err(),
+        };
+        assert_eq!(
+            error.reason,
+            format!("Input should be a valid dictionary or instance of {name}")
+        );
+    }
+
+    let error = parse::<ProviderConfig>(json!({"kind": "mock", "reach": "local"}))
+        .expect_err("invalid reach");
+    assert_eq!(error.path, "reach");
+    assert_eq!(
+        error.reason,
+        "Input should be 'machine', 'fhnw' or 'external'"
+    );
+
+    let root = root();
+    write_agent(root.path(), &[]);
+    fs::write(root.path().join("config/local.toml"), "web = [8080]\n")
+        .expect("write local.toml");
+    let text = load(Some(root.path()))
+        .expect_err("sequence form web")
+        .to_string();
+    assert!(
+        text.contains("Input should be a valid dictionary or instance of Web"),
+        "{text}"
+    );
+
+    fs::write(
+        root.path().join("config/local.toml"),
+        "[providers.p]\nreach = \"local\"\n",
+    )
+    .expect("write local.toml");
+    let text = load(Some(root.path()))
+        .expect_err("invalid reach")
+        .to_string();
+    assert!(
+        text.contains("Input should be 'machine', 'fhnw' or 'external'"),
+        "{text}"
+    );
+    assert!(!text.contains("is not a valid Reach"), "{text}");
+}
+
+#[test]
+fn unreadable_agents_directory_is_an_error() {
+    let root = root();
+    fs::remove_dir(root.path().join("agents")).expect("remove agents folder");
+    fs::write(root.path().join("agents"), "not a directory").expect("replace agents with file");
+    let error = load(Some(root.path())).expect_err("agents is not a directory");
+    assert!(
+        error.to_string().contains("agents"),
+        "{}",
+        error
+    );
 }
