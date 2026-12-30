@@ -30,7 +30,7 @@ use crate::workspace::Shown;
 use super::{
     ADVISERS, MISTAKE, OfficeError, Orchestrator, RESCUED, STUCK, WITHOUT_MEMORY,
 };
-use crate::models::{HELP, INTERNAL};
+use crate::models::INTERNAL;
 
 fn first_line_prefix(text: &str, limit: usize) -> String {
     let line = compat::splitlines(text).into_iter().next().unwrap_or("");
@@ -62,9 +62,24 @@ async fn changed(job_id: &str, task: &Task, workspaces: &crate::workspace::Works
     Ok(workspaces.shown(job_id, &integration, &branch).await?)
 }
 
+struct ApprovalStep {
+    job: Job,
+    review: Option<Task>,
+}
+
+enum ReviewStep {
+    Apply(Task),
+    MergeAnyway(String),
+    WithoutReview {
+        need: ReviewNeed,
+        why: String,
+        key: String,
+    },
+}
+
 impl Orchestrator {
     /// Continue tasks whose review ended or on which a person decided.
-    pub async fn follow_up(&self) -> Result<(), OfficeError> {
+    pub fn follow_up(self: &Rc<Self>) -> Result<(), OfficeError> {
         for task in self
             .store
             .tasks(None, &[S::Reviewing, S::NeedsApproval, S::NeedsHelp])?
@@ -76,14 +91,48 @@ impl Orchestrator {
                 self.help(&task)?;
                 continue;
             }
+            let office = Rc::clone(self);
             if task.state == S::NeedsApproval {
-                self.guard(&task.id, self.after_approval(&task)).await?;
-            } else {
-                let reviews = self.store.children(&task.id, TaskKind::Review)?;
-                if let Some(review) = reviews.last() {
-                    self.guard(&task.id, self.after_review(&task, review)).await?;
-                }
+                let Some(step) = self.approval_step(&task)? else {
+                    continue;
+                };
+                let task_id = task.id.clone();
+                let handle = tokio::task::spawn_local(async move {
+                    let outcome = office
+                        .guard(
+                            &task_id,
+                            office.merge(&step.job, &task_id, step.review.as_ref()),
+                        )
+                        .await;
+                    if let Err(error) = outcome {
+                        log::error!("following up on {task_id}: {error}");
+                    }
+                });
+                self.following.borrow_mut().insert(task.id, handle);
+                continue;
             }
+            let Some(review) = self
+                .store
+                .children(&task.id, TaskKind::Review)?
+                .last()
+                .cloned()
+            else {
+                continue;
+            };
+            let Some(step) = self.review_step(&task, &review)? else {
+                continue;
+            };
+            let task_id = task.id.clone();
+            let inserted = task.id.clone();
+            let handle = tokio::task::spawn_local(async move {
+                let outcome = office
+                    .guard(&task_id, office.run_review_step(&task, step))
+                    .await;
+                if let Err(error) = outcome {
+                    log::error!("following up on {task_id}: {error}");
+                }
+            });
+            self.following.borrow_mut().insert(inserted, handle);
         }
         Ok(())
     }
@@ -618,25 +667,27 @@ impl Orchestrator {
         Ok(())
     }
 
-    pub async fn after_review(&self, task: &Task, review: &Task) -> Result<(), OfficeError> {
+    fn review_step(&self, task: &Task, review: &Task) -> Result<Option<ReviewStep>, OfficeError> {
         if review.state == S::Completed {
-            return self.apply_verdict(task, review).await;
+            return Ok(Some(ReviewStep::Apply(review.clone())));
         }
         if matches!(review.state, S::Failed | S::Cancelled | S::NeedsHelp) {
             let why = format!("the review could not be completed: {}", review.reason);
             if self.mode(&task.job_id)?.alone {
                 self.drop_tasks(std::slice::from_ref(review))?;
                 if !self.remarks(review)?.is_empty() {
-                    return self.merge_anyway(task, &why).await;
+                    return Ok(Some(ReviewStep::MergeAnyway(why)));
                 }
                 let need = if review.contract.risk == Level::High {
                     ReviewNeed::Premium
                 } else {
                     ReviewNeed::Peer
                 };
-                return self
-                    .without_review(task, need, &why, &format!("after:{}", review.id))
-                    .await;
+                return Ok(Some(ReviewStep::WithoutReview {
+                    need,
+                    why,
+                    key: format!("after:{}", review.id),
+                }));
             }
             self.store.transition(
                 &task.id,
@@ -645,7 +696,24 @@ impl Orchestrator {
                 TaskFields::default(),
             )?;
         }
-        Ok(())
+        Ok(None)
+    }
+
+    async fn run_review_step(&self, task: &Task, step: ReviewStep) -> Result<(), OfficeError> {
+        match step {
+            ReviewStep::Apply(review) => self.apply_verdict(task, &review).await,
+            ReviewStep::MergeAnyway(why) => self.merge_anyway(task, &why).await,
+            ReviewStep::WithoutReview { need, why, key } => {
+                self.without_review(task, need, &why, &key).await
+            }
+        }
+    }
+
+    pub async fn after_review(&self, task: &Task, review: &Task) -> Result<(), OfficeError> {
+        let Some(step) = self.review_step(task, review)? else {
+            return Ok(());
+        };
+        self.run_review_step(task, step).await
     }
 
     /// What a senior agent advised, or "" if it is not there any more.
@@ -802,11 +870,11 @@ impl Orchestrator {
         Ok(())
     }
 
-    pub async fn after_approval(&self, task: &Task) -> Result<(), OfficeError> {
+    fn approval_step(&self, task: &Task) -> Result<Option<ApprovalStep>, OfficeError> {
         let flag = format!("approval:{}", task.id);
         let decision = self.db.flag(&flag)?;
         let Some(decision) = decision else {
-            return Ok(());
+            return Ok(None);
         };
         self.db.set_flag(&flag, None)?;
         self.db.event(
@@ -825,7 +893,7 @@ impl Orchestrator {
                 "rejected by a person",
                 TaskFields::default(),
             )?;
-            return Ok(());
+            return Ok(None);
         }
         if task.commit.is_none() {
             self.store.transition(
@@ -834,7 +902,7 @@ impl Orchestrator {
                 "approved by a person",
                 TaskFields::default(),
             )?;
-            return Ok(());
+            return Ok(None);
         }
         let seen = self
             .db
@@ -849,8 +917,17 @@ impl Orchestrator {
             None
         };
         let job = self.store.job(&task.job_id)?;
-        self.merge(&job, &task.id, approved.as_ref()).await?;
-        Ok(())
+        Ok(Some(ApprovalStep {
+            job,
+            review: approved,
+        }))
+    }
+
+    pub async fn after_approval(&self, task: &Task) -> Result<(), OfficeError> {
+        let Some(step) = self.approval_step(task)? else {
+            return Ok(());
+        };
+        self.merge(&step.job, &task.id, step.review.as_ref()).await
     }
 
     /// Bring a validated commit into the integration branch, or send the task back with the reason. `review` is the
@@ -1009,7 +1086,12 @@ impl Orchestrator {
                     &result.detail,
                     result.retry_at,
                 )?;
-                if WITHOUT_MEMORY.contains(&task.contract.kind) && task.contract.agent.is_none()
+                if WITHOUT_MEMORY.contains(&task.contract.kind)
+                    && task
+                        .contract
+                        .agent
+                        .as_deref()
+                        .is_none_or(|agent| agent.is_empty())
                 {
                     self.store.transition(
                         &task.id,
@@ -1063,7 +1145,7 @@ impl Orchestrator {
             } else {
                 S::WaitingMessage
             };
-            let target = task_id_wait.or(agent_wait).unwrap_or("");
+            let target = task_id_wait.or(agent_wait).unwrap_or("None");
             self.store.transition(
                 &task.id,
                 state,
@@ -1114,9 +1196,4 @@ impl Orchestrator {
         }
         Ok(())
     }
-}
-
-#[allow(dead_code)]
-fn _keep_help_type() -> &'static [TaskKind] {
-    HELP
 }
