@@ -1,0 +1,431 @@
+mod common;
+
+use std::fs;
+use std::future::Future;
+use std::os::unix::fs::PermissionsExt;
+use std::rc::Rc;
+
+use ai_council::config::Settings;
+use ai_council::db::Database;
+use ai_council::mailbox::mailbox::HUMAN;
+use ai_council::models::TaskState as S;
+use ai_council::orchestrator::store::{TaskFields, TaskStore};
+use ai_council::web::server::{KEY, Page};
+use common::base;
+use reqwest::header::HOST;
+use reqwest::{Client, Method, Response, StatusCode};
+use serde_json::{json, Value};
+use tempfile::TempDir;
+use tokio::task::LocalSet;
+
+async fn local<F: Future>(future: F) -> F::Output {
+    LocalSet::new().run_until(future).await
+}
+
+struct Fixture {
+    _root: TempDir,
+    page: Page,
+}
+
+fn settings_with_state() -> (TempDir, Rc<Settings>) {
+    let (root, mut settings) = base::settings_fixture();
+    fs::create_dir_all(root.path().join("state")).unwrap();
+    settings.web.port = 0;
+    settings.slice = base::slice();
+    (root, Rc::new(settings))
+}
+
+fn page_fixture() -> Fixture {
+    let (root, settings) = settings_with_state();
+    let page = Page::new(Rc::clone(&settings), None).expect("bind web page");
+    page.start().expect("start web page");
+    Fixture {
+        _root: root,
+        page,
+    }
+}
+
+fn client() -> Client {
+    Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("build client")
+}
+
+struct Browser {
+    client: Client,
+    base: String,
+    key: String,
+    origin: String,
+}
+
+impl Browser {
+    fn new(page: &Page) -> Self {
+        let base = format!("http://127.0.0.1:{}", page.port);
+        let origin = format!("http://127.0.0.1:{}", page.port);
+        Browser {
+            client: client(),
+            base,
+            key: page.key.clone(),
+            origin,
+        }
+    }
+
+    fn request(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
+        self.client
+            .request(method, format!("{}{}", self.base, path))
+            .header(KEY, &self.key)
+    }
+
+    fn get(&self, path: &str) -> reqwest::RequestBuilder {
+        self.request(Method::GET, path).header("Origin", &self.origin)
+    }
+
+    fn post(&self, path: &str) -> reqwest::RequestBuilder {
+        self.request(Method::POST, path).header("Origin", &self.origin)
+    }
+
+    async fn post_json(&self, path: &str, value: &Value) -> Response {
+        self.post(path).json(value).send().await.expect("POST JSON")
+    }
+}
+
+async fn click(browser: &Browser, action: &str, id_: &str, code: u16) -> Value {
+    let reply = browser
+        .post_json("/api/action", &json!({"action": action, "id": id_}))
+        .await;
+    let status = reply.status().as_u16();
+    let text = reply.text().await.expect("read reply");
+    assert_eq!(status, code, "{text}");
+    serde_json::from_str(&text).expect("JSON reply")
+}
+
+#[tokio::test]
+async fn test_nothing_without_the_key() {
+    local(async {
+        let fixture = page_fixture();
+        let page = &fixture.page;
+        let client = client();
+        let base = format!("http://127.0.0.1:{}", page.port);
+        for path in [
+            "/api/state".to_string(),
+            "/api/task/t-1".to_string(),
+            "/api/other".to_string(),
+            format!("/api/state?key={}", page.key),
+        ] {
+            let reply = client
+                .get(format!("{base}{path}"))
+                .send()
+                .await
+                .expect("GET without key");
+            assert_eq!(reply.status(), StatusCode::UNAUTHORIZED, "{path}");
+        }
+        for header in [
+            (KEY, "wrong".to_string()),
+            (KEY, String::new()),
+            ("Cookie", format!("council-{}={}", page.port, page.key)),
+        ] {
+            let reply = client
+                .get(format!("{base}/api/state"))
+                .header(header.0, header.1)
+                .send()
+                .await
+                .expect("GET with wrong key");
+            assert_eq!(
+                reply.status(),
+                StatusCode::UNAUTHORIZED,
+                "{:?}",
+                header.0
+            );
+        }
+        let reply = client
+            .post(format!("{base}/api/action"))
+            .json(&json!({"action": "stop"}))
+            .send()
+            .await
+            .expect("POST without key");
+        assert_eq!(reply.status(), StatusCode::UNAUTHORIZED);
+        let mode = fs::metadata(page.settings.root.join("state/web.key"))
+            .expect("key file")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+        let again = Page::new(Rc::clone(&page.settings), Some(0)).expect("second page");
+        assert_eq!(again.key, page.key);
+        drop(again);
+        page.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_the_key_never_travels_where_another_program_could_get_it() {
+    local(async {
+        let fixture = page_fixture();
+        let page = &fixture.page;
+        assert_eq!(
+            page.url(),
+            format!("http://127.0.0.1:{}/#key={}", page.port, page.key)
+        );
+        let client = client();
+        for path in ["/", "/app.js"] {
+            let reply = client
+                .get(format!("http://127.0.0.1:{}{path}", page.port))
+                .send()
+                .await
+                .expect("GET static");
+            assert_eq!(reply.status(), StatusCode::OK);
+            assert!(!reply.headers().contains_key("set-cookie"));
+            let text = reply.text().await.expect("static text");
+            assert!(!text.contains(&page.key), "{path}");
+        }
+        let refused = client
+            .request(
+                Method::OPTIONS,
+                format!("http://127.0.0.1:{}/api/state", page.port),
+            )
+            .send()
+            .await
+            .expect("OPTIONS");
+        assert!(refused
+            .headers()
+            .keys()
+            .all(|name| !name.as_str().starts_with("access-control")));
+        page.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_the_browser_gets_the_page_and_its_state() {
+    local(async {
+        let fixture = page_fixture();
+        let page = &fixture.page;
+        let browser = Browser::new(page);
+        let reply = browser.get("/").send().await.expect("GET /");
+        assert_eq!(reply.status(), StatusCode::OK);
+        let csp = reply
+            .headers()
+            .get("content-security-policy")
+            .expect("CSP")
+            .to_str()
+            .expect("CSP text");
+        assert!(csp.contains("script-src 'self'"), "{csp}");
+        assert_eq!(
+            reply
+                .headers()
+                .get("content-type")
+                .and_then(|value| value.to_str().ok()),
+            Some("text/html; charset=utf-8")
+        );
+        assert_eq!(
+            reply
+                .headers()
+                .get("cache-control")
+                .and_then(|value| value.to_str().ok()),
+            Some("no-cache")
+        );
+        let app = browser.get("/app.js").send().await.expect("GET app.js");
+        let kind = app
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("");
+        assert!(kind.contains("javascript"), "{kind}");
+        let state = browser
+            .get("/api/state")
+            .send()
+            .await
+            .expect("GET state");
+        assert_eq!(state.status(), StatusCode::OK);
+        let etag = state
+            .headers()
+            .get("etag")
+            .expect("ETag")
+            .to_str()
+            .expect("ETag text")
+            .to_string();
+        let value: Value = state.json().await.expect("state JSON");
+        assert_eq!(value["office"]["state"], "closed");
+        let again = browser
+            .get("/api/state")
+            .header("If-None-Match", etag)
+            .send()
+            .await
+            .expect("GET state again");
+        assert_eq!(again.status(), StatusCode::NOT_MODIFIED);
+        assert!(again.bytes().await.expect("empty body").is_empty());
+        page.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_other_hosts_sites_and_files_are_refused() {
+    local(async {
+        let fixture = page_fixture();
+        let page = &fixture.page;
+        let browser = Browser::new(page);
+        for path in ["/", "/api/state"] {
+            let reply = browser
+                .request(Method::GET, path)
+                .header(HOST, "evil.example")
+                .send()
+                .await
+                .expect("GET evil host");
+            assert_eq!(reply.status(), StatusCode::FORBIDDEN, "{path}");
+        }
+        for path in [
+            "/api/other",
+            "/../server.py",
+            "/..%2fserver.py",
+            "/server.py",
+            "/static/",
+            "/etc/passwd",
+        ] {
+            let reply = browser.get(path).send().await.expect("GET missing");
+            assert_eq!(reply.status(), StatusCode::NOT_FOUND, "{path}");
+        }
+        let act = json!({"action": "pause"});
+        let reply = browser
+            .request(Method::POST, "/api/action")
+            .header("Origin", "http://evil.example")
+            .json(&act)
+            .send()
+            .await
+            .expect("POST evil origin");
+        assert_eq!(reply.status(), StatusCode::FORBIDDEN);
+        let reply = browser
+            .request(Method::POST, "/api/action")
+            .header("Origin", "")
+            .json(&act)
+            .send()
+            .await
+            .expect("POST empty origin");
+        assert_eq!(reply.status(), StatusCode::FORBIDDEN);
+        let reply = browser
+            .post("/api/action")
+            .body("action=pause")
+            .send()
+            .await
+            .expect("POST form");
+        assert_eq!(reply.status(), StatusCode::BAD_REQUEST);
+        let reply = browser
+            .post_json("/api/action", &json!(["pause"]))
+            .await;
+        assert_eq!(reply.status(), StatusCode::BAD_REQUEST);
+        let reply = browser
+            .post_json("/api/action", &json!({"action": "send"}))
+            .await;
+        assert_eq!(reply.status(), StatusCode::BAD_REQUEST);
+        let reply = browser
+            .post_json("/api/action", &json!({"action": "approve"}))
+            .await;
+        assert_eq!(reply.status(), StatusCode::BAD_REQUEST);
+        let mut big = vec![b'{'];
+        big.extend_from_slice(&vec![b' '; 70_000]);
+        big.push(b'}');
+        let reply = browser
+            .post("/api/action")
+            .header("Content-Type", "application/json")
+            .body(big)
+            .send()
+            .await
+            .expect("POST big body");
+        assert_eq!(reply.status(), StatusCode::BAD_REQUEST);
+        page.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_buttons_do_the_same_as_the_cli() {
+    local(async {
+        let (root, settings) = settings_with_state();
+        let page = Page::new(Rc::clone(&settings), None).expect("bind web page");
+        page.start().expect("start web page");
+        let db = Rc::new(Database::open(&settings.database()).expect("open database"));
+        let store = TaskStore::new(Rc::clone(&db));
+        let job = base::job(&store);
+        let browser = Browser::new(&page);
+
+        let reply = click(&browser, "pause", "", 200).await;
+        assert!(reply["message"].is_string());
+        assert_eq!(db.flag("paused").unwrap().as_deref(), Some("1"));
+        click(&browser, "resume", "", 200).await;
+        assert_eq!(db.flag("paused").unwrap(), None);
+        click(&browser, "pause", "fhnw", 200).await;
+        assert_eq!(
+            db.value::<i64>("SELECT paused FROM providers", &[])
+                .unwrap(),
+            Some(1)
+        );
+        let ids = base::add(&store, &job, &["a", "b"], &[]).unwrap();
+        let first = ids["a"].clone();
+        let second = ids["b"].clone();
+        let reply = click(&browser, "retry", &first, 409).await;
+        assert!(
+            reply["error"]
+                .as_str()
+                .is_some_and(|message| message.contains("not NEEDS_HELP")),
+            "{reply}"
+        );
+        store
+            .transition(&first, S::NeedsHelp, "stuck", TaskFields::default())
+            .unwrap();
+        click(&browser, "retry", &first, 200).await;
+        assert_eq!(store.get(&first).unwrap().state, S::Ready);
+        click(&browser, "cancel", &second, 200).await;
+        assert_eq!(store.get(&second).unwrap().state, S::Cancelled);
+        click(&browser, "cancel", "t-none", 404).await;
+        click(&browser, "cancel", &job.id, 200).await;
+        assert_eq!(store.get(&first).unwrap().state, S::Cancelled);
+
+        drop(browser);
+        page.shutdown().await;
+        drop(store);
+        drop(db);
+        drop(root);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_writing_to_an_agent() {
+    local(async {
+        let (root, settings) = settings_with_state();
+        let page = Page::new(Rc::clone(&settings), None).expect("bind web page");
+        page.start().expect("start web page");
+        let db = Rc::new(Database::open(&settings.database()).expect("open database"));
+        let store = TaskStore::new(Rc::clone(&db));
+        let job = base::job(&store);
+        let task = base::add(&store, &job, &["a"], &[]).unwrap()["a"].clone();
+        let browser = Browser::new(&page);
+        let message = json!({"task": task, "to": "ada", "body": "Use tabs"});
+        let reply = browser.post_json("/api/message", &message).await;
+        assert_eq!(reply.status(), StatusCode::OK);
+        assert_eq!(
+            reply.json::<Value>().await.expect("message JSON"),
+            json!({"message": "Sent to ada."})
+        );
+        let rows = db.all("SELECT * FROM messages", &[]).unwrap();
+        let found: Vec<(String, String)> = rows
+            .iter()
+            .map(|row| (row.get("sender"), row.get("body")))
+            .collect();
+        assert_eq!(found, vec![(HUMAN.to_string(), "Use tabs".to_string())]);
+        let mut wrong = message.clone();
+        wrong["to"] = json!("nobody");
+        let reply = browser.post_json("/api/message", &wrong).await;
+        assert_eq!(reply.status(), StatusCode::CONFLICT);
+
+        drop(browser);
+        page.shutdown().await;
+        drop(store);
+        drop(db);
+        drop(root);
+    })
+    .await;
+}
