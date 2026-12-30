@@ -56,14 +56,7 @@ struct Room {
 }
 
 impl Room {
-    fn add(
-        &mut self,
-        document: &str,
-        name: &str,
-        page: i64,
-        source: Source,
-        text: &str,
-    ) -> bool {
+    fn add(&mut self, document: &str, name: &str, page: i64, source: Source, text: &str) -> bool {
         if text.is_empty() {
             return true;
         }

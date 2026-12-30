@@ -131,7 +131,7 @@ fn split_whitespace(text: &str) -> Vec<&str> {
 /// - EMPTY: none, and no large picture. - TEXT: anything else.
 /// `text` of a page has no spaces at the end of lines and no empty lines at the start and the end.
 pub fn pages(count: i64, text: &str, images: &str) -> Vec<Page> {
-    let parts: Vec<&str> = text.split('\f').collect();
+    let parts: Vec<&str> = text.split('\x0c').collect();
     let areas = areas(images);
     if count <= 0 {
         return Vec::new();
@@ -185,7 +185,11 @@ fn page(number: i64, raw: &str, area: f64) -> Page {
     }
     let words = text.chars().filter(|ch| ch.is_alphanumeric()).count();
     let kind = if area >= LARGE {
-        if words >= FEW { Kind::Mixed } else { Kind::Scan }
+        if words >= FEW {
+            Kind::Mixed
+        } else {
+            Kind::Scan
+        }
     } else if words > 0 {
         Kind::Text
     } else {

@@ -5,6 +5,7 @@
 use std::fmt;
 use std::path::Path;
 use std::str::FromStr;
+use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension};
 use serde::de::{self, Deserializer};
@@ -59,10 +60,7 @@ impl FromStr for Source {
             "native" => Ok(Self::Native),
             "ocr" => Ok(Self::Ocr),
             "none" => Ok(Self::None),
-            _ => Err(format!(
-                "{} is not a valid Source",
-                compat::repr_str(value)
-            )),
+            _ => Err(format!("{} is not a valid Source", compat::repr_str(value))),
         }
     }
 }
@@ -152,7 +150,11 @@ impl Library {
     /// (FTS5 with the tokenizer "unicode61 remove_diacritics 2").
     pub fn new<P: AsRef<Path>>(path: P) -> Result<Library, LibraryError> {
         let conn = Connection::open(path)?;
-        for statement in SCHEMA.split(';').filter(|statement| !statement.trim().is_empty()) {
+        conn.busy_timeout(Duration::from_secs(5))?;
+        for statement in SCHEMA
+            .split(';')
+            .filter(|statement| !statement.trim().is_empty())
+        {
             conn.execute(statement, [])?;
         }
         Ok(Library { conn })
@@ -207,12 +209,12 @@ impl Library {
 
     /// Removes all rows of a document, inside a transaction.
     fn delete(&self, id: &str) -> Result<(), LibraryError> {
-        self.conn.execute(
-            "DELETE FROM entries_fts WHERE document = ?",
-            [id],
-        )?;
-        self.conn.execute("DELETE FROM entries WHERE document = ?", [id])?;
-        self.conn.execute("DELETE FROM documents WHERE id = ?", [id])?;
+        self.conn
+            .execute("DELETE FROM entries_fts WHERE document = ?", [id])?;
+        self.conn
+            .execute("DELETE FROM entries WHERE document = ?", [id])?;
+        self.conn
+            .execute("DELETE FROM documents WHERE id = ?", [id])?;
         Ok(())
     }
 
@@ -237,7 +239,9 @@ impl Library {
     pub fn entries(&self, id: &str) -> Result<Vec<Entry>, LibraryError> {
         let exists: Option<i64> = self
             .conn
-            .query_row("SELECT 1 FROM documents WHERE id = ?", [id], |row| row.get(0))
+            .query_row("SELECT 1 FROM documents WHERE id = ?", [id], |row| {
+                row.get(0)
+            })
             .optional()?;
         if exists.is_none() {
             return Err(LibraryError::NotFound(format!("no such document: {id}")));
