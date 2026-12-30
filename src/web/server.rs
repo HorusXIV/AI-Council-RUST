@@ -99,7 +99,14 @@ pub fn access_key(settings: &Settings) -> Result<String, io::Error> {
                     Err(error) => return Err(error),
                 }
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                if fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("broken key file: {}", path.display()),
+                    ));
+                }
+            }
             Err(error) => return Err(error),
         }
         let draft = path.with_file_name(format!("web.key.{}", std::process::id()));
@@ -478,8 +485,8 @@ impl TimedIo {
 
     fn finish_headers(&mut self, blank_line: Vec<u8>) {
         let strip_invalid_length = self.is_post
-            && self.content_length_count == 1
-            && self.content_length_invalid
+            && self.content_length_count > 0
+            && (self.content_length_invalid || self.content_length_mismatch)
             && !self.has_transfer_encoding;
         let has_transfer_encoding = self.has_transfer_encoding;
         let chunked = self.chunked;
@@ -533,13 +540,16 @@ impl TimedIo {
                 self.line_buf.push(byte);
                 if byte == b'\n' {
                     let line = std::mem::take(&mut self.line_buf);
+                    self.line_len = 0;
+                    if line == b"\r\n" || line == b"\n" {
+                        return;
+                    }
                     let method = line
                         .split(|byte| *byte == b' ' || *byte == b'\t')
                         .next()
                         .unwrap_or(&[]);
                     self.is_post = method == b"POST";
                     self.request_line = line;
-                    self.line_len = 0;
                     self.state = ScanState::Headers;
                 }
             }
@@ -1418,6 +1428,84 @@ async fn read_body(request: Request<Incoming>, length: usize) -> Result<Vec<u8>,
     Ok(bytes)
 }
 
+fn decode_utf16(bytes: &[u8], be: bool) -> Result<Vec<u8>, Failure> {
+    if bytes.len() % 2 != 0 {
+        return Err(bad_json());
+    }
+    let units = bytes.chunks_exact(2).map(|pair| {
+        if be {
+            u16::from_be_bytes([pair[0], pair[1]])
+        } else {
+            u16::from_le_bytes([pair[0], pair[1]])
+        }
+    });
+    let text = char::decode_utf16(units)
+        .collect::<Result<String, _>>()
+        .map_err(|_| bad_json())?;
+    Ok(text.into_bytes())
+}
+
+fn decode_utf32(bytes: &[u8], be: bool) -> Result<Vec<u8>, Failure> {
+    if bytes.len() % 4 != 0 {
+        return Err(bad_json());
+    }
+    let mut text = String::with_capacity(bytes.len() / 4);
+    for quad in bytes.chunks_exact(4) {
+        let code = if be {
+            u32::from_be_bytes([quad[0], quad[1], quad[2], quad[3]])
+        } else {
+            u32::from_le_bytes([quad[0], quad[1], quad[2], quad[3]])
+        };
+        let ch = char::from_u32(code).ok_or_else(bad_json)?;
+        text.push(ch);
+    }
+    Ok(text.into_bytes())
+}
+
+fn decode_json_bytes(body: &[u8]) -> Result<std::borrow::Cow<'_, [u8]>, Failure> {
+    if let Some(rest) = body.strip_prefix(b"\x00\x00\xFE\xFF") {
+        return decode_utf32(rest, true).map(std::borrow::Cow::Owned);
+    }
+    if let Some(rest) = body.strip_prefix(b"\xFF\xFE\x00\x00") {
+        return decode_utf32(rest, false).map(std::borrow::Cow::Owned);
+    }
+    if let Some(rest) = body.strip_prefix(b"\xFE\xFF") {
+        return decode_utf16(rest, true).map(std::borrow::Cow::Owned);
+    }
+    if let Some(rest) = body.strip_prefix(b"\xFF\xFE") {
+        return decode_utf16(rest, false).map(std::borrow::Cow::Owned);
+    }
+    if let Some(rest) = body.strip_prefix(b"\xEF\xBB\xBF") {
+        return Ok(std::borrow::Cow::Borrowed(rest));
+    }
+    if body.len() >= 4 {
+        if body[0] == 0 {
+            return if body[1] != 0 {
+                decode_utf16(body, true)
+            } else {
+                decode_utf32(body, true)
+            }
+            .map(std::borrow::Cow::Owned);
+        }
+        if body[1] == 0 {
+            return if body[2] != 0 || body[3] != 0 {
+                decode_utf16(body, false)
+            } else {
+                decode_utf32(body, false)
+            }
+            .map(std::borrow::Cow::Owned);
+        }
+    } else if body.len() == 2 {
+        if body[0] == 0 {
+            return decode_utf16(body, true).map(std::borrow::Cow::Owned);
+        }
+        if body[1] == 0 {
+            return decode_utf16(body, false).map(std::borrow::Cow::Owned);
+        }
+    }
+    Ok(std::borrow::Cow::Borrowed(body))
+}
+
 async fn handle_post(
     path: &str,
     request: Request<Incoming>,
@@ -1469,8 +1557,8 @@ async fn handle_post(
         return Err(bad_json());
     }
     let body = read_body(request, length).await?;
-    let input = body.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&body);
-    let value: Value = serde_json::from_slice(input).map_err(|_| bad_json())?;
+    let input = decode_json_bytes(&body)?;
+    let value: Value = serde_json::from_slice(&input).map_err(|_| bad_json())?;
     let Value::Object(map) = value else {
         return Err(bad_json());
     };

@@ -863,3 +863,160 @@ async fn test_duplicate_zero_content_lengths_do_not_disable_limits() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn test_blank_lines_do_not_bypass_eof_or_hang() {
+    local(async {
+        let fixture = page_fixture();
+        let port = fixture.page.port;
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port as u16))
+            .await
+            .expect("connect");
+        stream
+            .write_all(b"\r\n\r\n")
+            .await
+            .expect("write blank lines");
+        stream.shutdown().await.expect("shutdown write half");
+        let mut response = Vec::new();
+        tokio::time::timeout(Duration::from_secs(2), stream.read_to_end(&mut response))
+            .await
+            .expect("server closes after blank lines and EOF")
+            .expect("read response");
+        assert!(response.is_empty(), "{:?}", String::from_utf8_lossy(&response));
+
+        let request = format!(
+            "\r\n\r\nGET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+        );
+        let text = raw_request(port, request.as_bytes()).await;
+        assert!(text.starts_with("HTTP/1.1 200"), "{text:?}");
+        fixture.page.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_dangling_key_symlink_fails_cleanly() {
+    local(async {
+        let (root, settings) = settings_with_state();
+        let state = root.path().join("state");
+        let missing = root.path().join("does-not-exist");
+        std::os::unix::fs::symlink(&missing, state.join("web.key")).unwrap();
+        let error = match Page::new(Rc::clone(&settings), None) {
+            Ok(_) => panic!("expected dangling web.key symlink to fail"),
+            Err(error) => error,
+        };
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData, "{error}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_conflicting_content_lengths_check_host_and_key_first() {
+    local(async {
+        let fixture = page_fixture();
+        let page = &fixture.page;
+        let port = page.port;
+        let body = b"{}";
+
+        let mut unknown_host = format!(
+            "POST /api/action HTTP/1.1\r\nHost: evil.example\r\nX-Council-Key: {}\r\n\
+             Origin: http://127.0.0.1:{port}\r\nContent-Type: application/json\r\n\
+             Content-Length: 5\r\nContent-Length: 6\r\nConnection: close\r\n\r\n",
+            page.key
+        )
+        .into_bytes();
+        unknown_host.extend_from_slice(body);
+        let text = raw_request(port, &unknown_host).await;
+        assert!(text.starts_with("HTTP/1.1 403"), "{text:?}");
+        let lowered = text.to_ascii_lowercase();
+        assert!(lowered.contains("content-security-policy:"), "{text:?}");
+        assert!(lowered.contains("cache-control: no-cache"), "{text:?}");
+
+        let mut missing_key = format!(
+            "POST /api/action HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\
+             Origin: http://127.0.0.1:{port}\r\nContent-Type: application/json\r\n\
+             Content-Length: 5\r\nContent-Length: 6\r\nConnection: close\r\n\r\n"
+        )
+        .into_bytes();
+        missing_key.extend_from_slice(body);
+        let text = raw_request(port, &missing_key).await;
+        assert!(text.starts_with("HTTP/1.1 401"), "{text:?}");
+        let lowered = text.to_ascii_lowercase();
+        assert!(lowered.contains("content-security-policy:"), "{text:?}");
+        assert!(lowered.contains("cache-control: no-cache"), "{text:?}");
+
+        let mut authenticated = format!(
+            "POST /api/action HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Council-Key: {}\r\n\
+             Origin: http://127.0.0.1:{port}\r\nContent-Type: application/json\r\n\
+             Content-Length: 5\r\nContent-Length: 6\r\nConnection: close\r\n\r\n",
+            page.key
+        )
+        .into_bytes();
+        authenticated.extend_from_slice(body);
+        let text = raw_request(port, &authenticated).await;
+        assert!(text.starts_with("HTTP/1.1 400"), "{text:?}");
+        let lowered = text.to_ascii_lowercase();
+        assert!(lowered.contains("content-security-policy:"), "{text:?}");
+        assert!(lowered.contains("cache-control: no-cache"), "{text:?}");
+        assert!(text.contains("a small JSON object is needed"), "{text:?}");
+
+        page.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_utf16_json_with_bom_is_accepted() {
+    local(async {
+        let (root, settings) = settings_with_state();
+        let page = Page::new(Rc::clone(&settings), None).expect("bind web page");
+        page.start().expect("start web page");
+        let db = Rc::new(Database::open(&settings.database()).expect("open database"));
+        let browser = Browser::new(&page);
+
+        let mut le_body = b"\xFF\xFE".to_vec();
+        for unit in r#"{"action":"pause"}"#.encode_utf16() {
+            le_body.extend_from_slice(&unit.to_le_bytes());
+        }
+        let reply = browser
+            .post("/api/action")
+            .header("Content-Type", "application/json")
+            .body(le_body)
+            .send()
+            .await
+            .expect("POST UTF-16 LE JSON");
+        assert_eq!(reply.status(), StatusCode::OK);
+        let value: Value = reply.json().await.expect("JSON reply");
+        assert!(value["message"].is_string(), "{value}");
+        assert_eq!(db.flag("paused").unwrap().as_deref(), Some("1"));
+
+        let mut be_body = b"\xFE\xFF".to_vec();
+        for unit in r#"{"action":"resume"}"#.encode_utf16() {
+            be_body.extend_from_slice(&unit.to_be_bytes());
+        }
+        let reply = browser
+            .post("/api/action")
+            .header("Content-Type", "application/json")
+            .body(be_body)
+            .send()
+            .await
+            .expect("POST UTF-16 BE JSON");
+        assert_eq!(reply.status(), StatusCode::OK);
+        assert_eq!(db.flag("paused").unwrap(), None);
+
+        let reply = browser
+            .post("/api/action")
+            .header("Content-Type", "application/json")
+            .body(vec![0xFF, 0xFE, 0x7B])
+            .send()
+            .await
+            .expect("POST truncated UTF-16 JSON");
+        assert_eq!(reply.status(), StatusCode::BAD_REQUEST);
+
+        drop(browser);
+        page.shutdown().await;
+        drop(db);
+        drop(root);
+    })
+    .await;
+}
