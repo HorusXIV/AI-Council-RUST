@@ -680,3 +680,78 @@ async fn test_a_bom_before_json_is_accepted() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn test_more_than_99_headers_are_refused() {
+    local(async {
+        let fixture = page_fixture();
+        let page = &fixture.page;
+        let port = page.port;
+        let mut accepted =
+            format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n").into_bytes();
+        for index in 0..97 {
+            accepted.extend_from_slice(format!("X-H{index}: v\r\n").as_bytes());
+        }
+        accepted.extend_from_slice(b"\r\n");
+        let text = raw_request(port, &accepted).await;
+        assert!(text.starts_with("HTTP/1.1 200"), "{text:?}");
+
+        let mut refused =
+            format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n").into_bytes();
+        for index in 0..98 {
+            refused.extend_from_slice(format!("X-H{index}: v\r\n").as_bytes());
+        }
+        refused.extend_from_slice(b"\r\n");
+        let text = raw_request(port, &refused).await;
+        assert!(text.starts_with("HTTP/1.1 431"), "{text:?}");
+        page.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_a_comma_content_length_gets_the_json_refusal() {
+    local(async {
+        let fixture = page_fixture();
+        let page = &fixture.page;
+        let port = page.port;
+        let body = b"{}";
+        let mut authenticated = format!(
+            "POST /api/action HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Council-Key: {}\r\n\
+             Origin: http://127.0.0.1:{port}\r\nContent-Type: application/json\r\n\
+             Content-Length: 12,13\r\nConnection: close\r\n\r\n",
+            page.key
+        )
+        .into_bytes();
+        authenticated.extend_from_slice(body);
+        let text = raw_request(port, &authenticated).await;
+        assert!(text.starts_with("HTTP/1.1 400"), "{text:?}");
+        let lowered = text.to_ascii_lowercase();
+        assert!(lowered.contains("content-security-policy:"), "{text:?}");
+        assert!(lowered.contains("cache-control: no-cache"), "{text:?}");
+        assert!(text.contains("a small JSON object is needed"), "{text:?}");
+
+        let mut unknown_host = format!(
+            "POST /api/action HTTP/1.1\r\nHost: evil.example\r\nX-Council-Key: {}\r\n\
+             Origin: http://127.0.0.1:{port}\r\nContent-Type: application/json\r\n\
+             Content-Length: 12,13\r\n\r\n",
+            page.key
+        )
+        .into_bytes();
+        unknown_host.extend_from_slice(body);
+        let text = raw_request(port, &unknown_host).await;
+        assert!(text.starts_with("HTTP/1.1 403"), "{text:?}");
+
+        let mut missing_key = format!(
+            "POST /api/action HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\
+             Origin: http://127.0.0.1:{port}\r\nContent-Type: application/json\r\n\
+             Content-Length: 12,13\r\n\r\n"
+        )
+        .into_bytes();
+        missing_key.extend_from_slice(body);
+        let text = raw_request(port, &missing_key).await;
+        assert!(text.starts_with("HTTP/1.1 401"), "{text:?}");
+        page.shutdown().await;
+    })
+    .await;
+}

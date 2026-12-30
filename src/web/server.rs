@@ -329,6 +329,8 @@ fn trim_ascii(bytes: &[u8]) -> &[u8] {
 
 struct TimedIo {
     inner: tokio::net::TcpStream,
+    read_armed: bool,
+    read_timeout: Pin<Box<tokio::time::Sleep>>,
     write_armed: bool,
     write_timeout: Pin<Box<tokio::time::Sleep>>,
     state: ScanState,
@@ -339,7 +341,6 @@ struct TimedIo {
     is_post: bool,
     content_length_count: usize,
     content_length_invalid: bool,
-    content_length_ambiguous: bool,
     content_length: u64,
     has_transfer_encoding: bool,
     chunked: bool,
@@ -354,6 +355,8 @@ impl TimedIo {
     fn new(inner: tokio::net::TcpStream) -> TimedIo {
         TimedIo {
             inner,
+            read_armed: false,
+            read_timeout: Box::pin(tokio::time::sleep(Duration::from_secs(TIMEOUT_SECS))),
             write_armed: false,
             write_timeout: Box::pin(tokio::time::sleep(Duration::from_secs(TIMEOUT_SECS))),
             state: ScanState::RequestLine,
@@ -364,7 +367,6 @@ impl TimedIo {
             is_post: false,
             content_length_count: 0,
             content_length_invalid: false,
-            content_length_ambiguous: false,
             content_length: 0,
             has_transfer_encoding: false,
             chunked: false,
@@ -382,7 +384,6 @@ impl TimedIo {
         self.is_post = false;
         self.content_length_count = 0;
         self.content_length_invalid = false;
-        self.content_length_ambiguous = false;
         self.content_length = 0;
         self.has_transfer_encoding = false;
         self.chunked = false;
@@ -397,6 +398,10 @@ impl TimedIo {
     }
 
     fn record_header(&mut self, line: Vec<u8>) {
+        if self.header_lines.len() >= 99 {
+            self.reject(too_many_headers_response());
+            return;
+        }
         let mut body = &line[..];
         if body.ends_with(b"\n") {
             body = &body[..body.len() - 1];
@@ -422,16 +427,7 @@ impl TimedIo {
             };
             match parsed {
                 Some(length) => self.content_length = length,
-                None => {
-                    self.content_length_invalid = true;
-                    let words = value
-                        .split(|byte| byte.is_ascii_whitespace())
-                        .filter(|part| !part.is_empty())
-                        .count();
-                    if value.contains(&b',') || words > 1 {
-                        self.content_length_ambiguous = true;
-                    }
-                }
+                None => self.content_length_invalid = true,
             }
         }
         if name.eq_ignore_ascii_case(b"transfer-encoding") {
@@ -447,7 +443,6 @@ impl TimedIo {
         let strip_invalid_length = self.is_post
             && self.content_length_count == 1
             && self.content_length_invalid
-            && !self.content_length_ambiguous
             && !self.has_transfer_encoding;
         let has_transfer_encoding = self.has_transfer_encoding;
         let chunked = self.chunked;
@@ -639,6 +634,36 @@ impl TimedIo {
         }
     }
 
+    fn poll_read_with_timeout<T>(
+        &mut self,
+        cx: &mut Context<'_>,
+        result: Poll<io::Result<T>>,
+    ) -> Poll<io::Result<T>> {
+        match result {
+            Poll::Ready(result) => {
+                self.read_armed = false;
+                Poll::Ready(result)
+            }
+            Poll::Pending => {
+                if !self.read_armed {
+                    self.read_timeout.as_mut().reset(
+                        tokio::time::Instant::now() + Duration::from_secs(TIMEOUT_SECS),
+                    );
+                    self.read_armed = true;
+                }
+                if self.read_timeout.as_mut().poll(cx).is_ready() {
+                    self.read_armed = false;
+                    Poll::Ready(Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "read timed out",
+                    )))
+                } else {
+                    Poll::Pending
+                }
+            }
+        }
+    }
+
     fn poll_with_timeout<T>(
         &mut self,
         cx: &mut Context<'_>,
@@ -700,16 +725,18 @@ impl AsyncRead for TimedIo {
             }
             let mut scratch = [0u8; 8192];
             let mut read_buf = ReadBuf::new(&mut scratch);
-            match Pin::new(&mut self.inner).poll_read(cx, &mut read_buf) {
+            let result = Pin::new(&mut self.inner).poll_read(cx, &mut read_buf);
+            let this = self.as_mut().get_mut();
+            match this.poll_read_with_timeout(cx, result) {
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
                 Poll::Ready(Ok(())) => {
                     let filled = read_buf.filled();
                     if filled.is_empty() {
-                        self.as_mut().get_mut().finished = true;
+                        this.finished = true;
                         return Poll::Ready(Ok(()));
                     }
-                    self.as_mut().get_mut().process_input(filled);
+                    this.process_input(filled);
                 }
             }
         }
@@ -765,7 +792,6 @@ async fn serve_connection(
     });
     let mut builder = hyper::server::conn::http1::Builder::new();
     builder.timer(TokioTimer::new());
-    builder.header_read_timeout(Duration::from_secs(TIMEOUT_SECS));
     builder.max_headers(99);
     builder.max_buf_size(100 * MAX_HEADER_LINE + 8192);
     {
@@ -967,6 +993,21 @@ fn request_line_too_large_response() -> Vec<u8> {
          <p>Error code explanation: 414 - Request-URI Too Long.</p>\n    </body>\n</html>\n";
     format!(
         "HTTP/1.1 414 Request-URI Too Long\r\nServer: {NAME}\r\nDate: {}\r\nConnection: close\r\nContent-Type: text/html;charset=utf-8\r\nContent-Length: {}\r\n\r\n{body}",
+        http_date(),
+        body.len()
+    )
+    .into_bytes()
+}
+
+fn too_many_headers_response() -> Vec<u8> {
+    let body = "<!DOCTYPE HTML>\n<html lang=\"en\">\n    <head>\n        <meta charset=\"utf-8\">\n        \
+         <style type=\"text/css\">\n            :root {\n                color-scheme: light dark;\n            }\n        \
+         </style>\n        <title>Error response</title>\n    </head>\n    <body>\n        \
+         <h1>Error response</h1>\n        <p>Error code: 431</p>\n        \
+         <p>Message: Too many headers.</p>\n        \
+         <p>Error code explanation: 431 - got more than 100 headers.</p>\n    </body>\n</html>\n";
+    format!(
+        "HTTP/1.1 431 Request Header Fields Too Large\r\nServer: {NAME}\r\nDate: {}\r\nConnection: close\r\nContent-Type: text/html;charset=utf-8\r\nContent-Length: {}\r\n\r\n{body}",
         http_date(),
         body.len()
     )
