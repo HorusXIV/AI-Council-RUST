@@ -65,7 +65,7 @@ pub const HEADERS: [(&str, &str); 4] = [
 ];
 
 const TIMEOUT_SECS: u64 = 60;
-const MAX_HEADER_SIZE: usize = 65_536;
+const MAX_HEADER_LINE: usize = 65_536;
 
 #[derive(Debug, thiserror::Error)]
 #[error("{reason}")]
@@ -301,6 +301,12 @@ struct TimedIo {
     inner: tokio::net::TcpStream,
     write_armed: bool,
     write_timeout: Pin<Box<tokio::time::Sleep>>,
+    line_len: usize,
+    in_headers: bool,
+    previous: u8,
+    reject_response: Option<Vec<u8>>,
+    reject_offset: usize,
+    finished: bool,
 }
 
 impl TimedIo {
@@ -309,6 +315,66 @@ impl TimedIo {
             inner,
             write_armed: false,
             write_timeout: Box::pin(tokio::time::sleep(Duration::from_secs(TIMEOUT_SECS))),
+            line_len: 0,
+            in_headers: false,
+            previous: 0,
+            reject_response: None,
+            reject_offset: 0,
+            finished: false,
+        }
+    }
+
+    fn scan_byte(&mut self, byte: u8) -> bool {
+        if self.in_headers {
+            self.line_len += 1;
+            if self.line_len > MAX_HEADER_LINE {
+                return true;
+            }
+            if byte == b'\n' {
+                let blank =
+                    self.line_len == 1 || (self.line_len == 2 && self.previous == b'\r');
+                self.line_len = 0;
+                if blank {
+                    self.in_headers = false;
+                }
+            }
+            self.previous = byte;
+        } else if byte == b'\n' {
+            self.line_len = 0;
+            self.in_headers = true;
+            self.previous = byte;
+        }
+        false
+    }
+
+    fn poll_rejection(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        loop {
+            let Some(response) = self.reject_response.as_ref() else {
+                self.finished = true;
+                return Poll::Ready(Ok(()));
+            };
+            if self.reject_offset >= response.len() {
+                self.reject_response = None;
+                self.finished = true;
+                return Poll::Ready(Ok(()));
+            }
+            let result = {
+                let response = self.reject_response.as_ref().expect("response");
+                Pin::new(&mut self.inner).poll_write(cx, &response[self.reject_offset..])
+            };
+            match result {
+                Poll::Ready(Ok(0)) => {
+                    return Poll::Ready(Err(io::Error::new(
+                        io::ErrorKind::WriteZero,
+                        "could not write error response",
+                    )));
+                }
+                Poll::Ready(Ok(written)) => {
+                    self.reject_offset += written;
+                }
+                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                Poll::Pending => return Poll::Pending,
+            }
         }
     }
 
@@ -349,7 +415,43 @@ impl AsyncRead for TimedIo {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.inner).poll_read(cx, buf)
+        if self.finished {
+            return Poll::Ready(Ok(()));
+        }
+        if self.reject_response.is_some() {
+            return self.as_mut().get_mut().poll_rejection(cx);
+        }
+        if buf.remaining() == 0 {
+            return Poll::Ready(Ok(()));
+        }
+        let mut scratch = [0u8; 8192];
+        let capacity = buf.remaining().min(scratch.len());
+        let mut read_buf = ReadBuf::new(&mut scratch[..capacity]);
+        match Pin::new(&mut self.inner).poll_read(cx, &mut read_buf) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Err(error)) => Poll::Ready(Err(error)),
+            Poll::Ready(Ok(())) => {
+                let filled = read_buf.filled();
+                if filled.is_empty() {
+                    return Poll::Ready(Ok(()));
+                }
+                let this = self.as_mut().get_mut();
+                let mut violation = false;
+                for &byte in filled {
+                    if this.scan_byte(byte) {
+                        violation = true;
+                        break;
+                    }
+                }
+                if violation {
+                    this.reject_response = Some(header_too_large_response());
+                    this.reject_offset = 0;
+                    return this.poll_rejection(cx);
+                }
+                buf.put_slice(filled);
+                Poll::Ready(Ok(()))
+            }
+        }
     }
 }
 
@@ -403,7 +505,8 @@ async fn serve_connection(
     let mut builder = hyper::server::conn::http1::Builder::new();
     builder.timer(TokioTimer::new());
     builder.header_read_timeout(Duration::from_secs(TIMEOUT_SECS));
-    builder.max_header_size(MAX_HEADER_SIZE);
+    builder.max_headers(99);
+    builder.max_buf_size(100 * MAX_HEADER_LINE + 8192);
     {
         let connection =
             builder.serve_connection(TokioIo::new(TimedIo::new(stream)), service);
@@ -592,6 +695,23 @@ fn build_response(reply: Reply) -> HttpResponse {
     builder
         .body(body_from(Bytes::new()))
         .expect("valid response")
+}
+
+fn header_too_large_response() -> Vec<u8> {
+    let body = format!(
+        "<!DOCTYPE HTML>\n<html lang=\"en\">\n    <head>\n        <meta charset=\"utf-8\">\n        \
+         <style type=\"text/css\">\n            :root {{\n                color-scheme: light dark;\n            }}\n        \
+         </style>\n        <title>Error response</title>\n    </head>\n    <body>\n        \
+         <h1>Error response</h1>\n        <p>Error code: 431</p>\n        \
+         <p>Message: Line too long.</p>\n        \
+         <p>Error code explanation: 431 - got more than {MAX_HEADER_LINE} bytes when reading header line.</p>\n    </body>\n</html>\n"
+    );
+    format!(
+        "HTTP/1.1 431 Request Header Fields Too Large\r\nServer: {NAME}\r\nDate: {}\r\nConnection: close\r\nContent-Type: text/html;charset=utf-8\r\nContent-Length: {}\r\n\r\n{body}",
+        http_date(),
+        body.len()
+    )
+    .into_bytes()
 }
 
 fn unsupported_method(method: &str) -> HttpResponse {
@@ -938,7 +1058,12 @@ async fn handle_request(
     db_slot: Rc<RefCell<Option<Rc<Database>>>>,
 ) -> HttpResponse {
     let method = request.method().clone();
-    let path = request.uri().path().to_string();
+    let raw_path = request.uri().path();
+    let path = if raw_path.starts_with("//") {
+        format!("/{}", raw_path.trim_start_matches('/'))
+    } else {
+        raw_path.to_string()
+    };
     if method != Method::GET && method != Method::POST {
         return unsupported_method(method.as_str());
     }

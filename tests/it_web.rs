@@ -2,6 +2,7 @@ mod common;
 
 use std::fs;
 use std::future::Future;
+use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -115,6 +116,7 @@ async fn test_nothing_without_the_key() {
             "/api/state".to_string(),
             "/api/task/t-1".to_string(),
             "/api/other".to_string(),
+            "//api/state".to_string(),
             format!("/api/state?key={}", page.key),
         ] {
             let reply = client
@@ -260,6 +262,14 @@ async fn test_the_browser_gets_the_page_and_its_state() {
             .expect("GET state again");
         assert_eq!(again.status(), StatusCode::NOT_MODIFIED);
         assert!(again.bytes().await.expect("empty body").is_empty());
+        let doubled = browser
+            .get("//api/state")
+            .send()
+            .await
+            .expect("GET //api/state");
+        assert_eq!(doubled.status(), StatusCode::OK);
+        let doubled: Value = doubled.json().await.expect("doubled state JSON");
+        assert_eq!(doubled["office"]["state"], "closed");
         page.shutdown().await;
     })
     .await;
@@ -475,18 +485,36 @@ async fn test_static_backup_files_are_not_served() {
     local(async {
         let fixture = page_fixture();
         let page = &fixture.page;
-        let backup = ai_council::web::server::STATIC.join("app.js.bak");
-        fs::write(&backup, b"secret").unwrap();
-        let _clean = RemoveOnDrop(backup);
+        let directory = &*ai_council::web::server::STATIC;
+        let mut created = None;
+        for attempt in 0..100 {
+            let candidate = directory.join(format!(
+                "unserved-{}-{attempt}.bak",
+                std::process::id()
+            ));
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&candidate)
+            {
+                Ok(mut file) => {
+                    file.write_all(b"secret").unwrap();
+                    created = Some(RemoveOnDrop(candidate));
+                    break;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!("create unique probe file: {error}"),
+            }
+        }
+        let guard = created.expect("unique probe file");
+        let name = guard.0.file_name().unwrap().to_str().unwrap().to_string();
         let reply = client()
-            .get(format!(
-                "http://127.0.0.1:{}/app.js.bak",
-                page.port
-            ))
+            .get(format!("http://127.0.0.1:{}/{name}", page.port))
             .send()
             .await
             .expect("GET static backup");
         assert_eq!(reply.status(), StatusCode::NOT_FOUND);
+        drop(guard);
         page.shutdown().await;
     })
     .await;
@@ -508,6 +536,35 @@ async fn test_an_oversized_header_is_refused() {
         let _ = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut response)).await;
         let text = String::from_utf8_lossy(&response);
         assert!(text.starts_with("HTTP/1.1 431"), "{text:?}");
+        fixture.page.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_two_large_headers_are_accepted() {
+    local(async {
+        let fixture = page_fixture();
+        let port = fixture.page.port;
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port as u16))
+            .await
+            .expect("connect");
+        let mut request = format!(
+            "GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nX-A: "
+        )
+        .into_bytes();
+        request.extend(std::iter::repeat_n(b'a', 34_000));
+        request.extend_from_slice(b"\r\nX-B: ");
+        request.extend(std::iter::repeat_n(b'b', 34_000));
+        request.extend_from_slice(b"\r\n\r\n");
+        stream.write_all(&request).await.expect("write request");
+        let mut response = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut response))
+            .await
+            .expect("response in time")
+            .expect("read response");
+        let text = String::from_utf8_lossy(&response);
+        assert!(text.starts_with("HTTP/1.1 200"), "{text:?}");
         fixture.page.shutdown().await;
     })
     .await;
