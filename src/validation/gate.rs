@@ -22,7 +22,8 @@ use crate::models::{
     Author, CommandResult, Job, Task, TaskKind, ValidationCommand, ValidationReport, Violation,
 };
 use crate::security::protected::redact;
-use crate::security::sandbox::{Completed, Limits, Sandbox, SandboxUnavailable};
+use crate::security::sandbox::{Completed, Limits, Sandbox};
+use crate::security::supplies::{Supplies, SuppliesError};
 use crate::workspace::{GitError, Workspaces, git_raw_command};
 
 pub const TAIL: usize = 4000;
@@ -41,15 +42,14 @@ static MARKER: LazyLock<Regex> = LazyLock::new(|| {
 // change, and without internet nobody else could make progress either.
 pub const OFFLINE: [u64; 5] = [15, 60, 300, 900, 1800];
 
-// The reference imports these from `references.py`, which is not ported yet.
+// The two small helpers from `references.py`, kept local so the gate needs no other module.
 const INSIDE: &str = "/references";
 
 fn place(worktrees: &Path, job_id: &str) -> PathBuf {
     worktrees.join(job_id).join("references")
 }
 
-/// Runs a sandbox command through the package supplies. `security/supplies.py` is not ported yet, so the gate takes
-/// the one operation it needs as a trait that the supplies module can implement later.
+/// Runs a sandbox command through the package supplies; this trait lets tests replace them.
 #[async_trait(?Send)]
 pub trait SupplyRunner {
     async fn run(
@@ -59,7 +59,22 @@ pub trait SupplyRunner {
         timeout: f64,
         log: Option<&Path>,
         cancel: CancellationToken,
-    ) -> Result<Completed, SandboxUnavailable>;
+    ) -> Result<Completed, SuppliesError>;
+}
+
+#[async_trait(?Send)]
+impl SupplyRunner for Supplies {
+    async fn run(
+        &self,
+        box_: &Sandbox,
+        command: &[String],
+        timeout: f64,
+        log: Option<&Path>,
+        cancel: CancellationToken,
+    ) -> Result<Completed, SuppliesError> {
+        // The inherent method, not this trait method.
+        Supplies::run(self, box_.clone(), command, timeout, log, cancel).await
+    }
 }
 
 pub type Sleep = Rc<dyn Fn(f64) -> Pin<Box<dyn Future<Output = ()>>>>;
@@ -72,7 +87,7 @@ pub enum GateError {
     #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error(transparent)]
-    Sandbox(#[from] SandboxUnavailable),
+    Supplies(#[from] SuppliesError),
     #[error(transparent)]
     Regex(#[from] fancy_regex::Error),
     #[error(transparent)]
@@ -473,22 +488,28 @@ fn python_pattern(pattern: &str) -> String {
     while i < chars.len() {
         let c = chars[i];
         if in_class {
-            out.push(c);
             i += 1;
             if c == '\\' {
+                out.push(c);
                 if i < chars.len() {
                     out.push(chars[i]);
                     i += 1;
                 }
                 class_first = false;
-            } else if class_first {
-                if c == ']' {
-                    class_first = false;
-                } else if c != '^' {
-                    class_first = false;
+            } else if c == '[' {
+                out.push_str("\\[");
+                class_first = false;
+            } else {
+                out.push(c);
+                if class_first {
+                    if c == ']' {
+                        class_first = false;
+                    } else if c != '^' {
+                        class_first = false;
+                    }
+                } else if c == ']' {
+                    in_class = false;
                 }
-            } else if c == ']' {
-                in_class = false;
             }
             continue;
         }
@@ -496,7 +517,11 @@ fn python_pattern(pattern: &str) -> String {
             out.push(c);
             i += 1;
             if i < chars.len() {
-                out.push(chars[i]);
+                if chars[i] == 'Z' {
+                    out.push('z');
+                } else {
+                    out.push(chars[i]);
+                }
                 i += 1;
             }
             continue;
@@ -621,21 +646,41 @@ fn python_pattern(pattern: &str) -> String {
 enum GlobPart {
     Recursive,
     Parent,
+    Directory,
     Named(glob::Pattern),
 }
 
+fn glob_component(part: &str) -> String {
+    let chars: Vec<char> = part.chars().collect();
+    let mut out = String::with_capacity(part.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '[' && !chars[i + 1..].contains(&']') {
+            out.push_str("[[]");
+        } else {
+            out.push(c);
+        }
+        i += 1;
+    }
+    out
+}
+
 fn any_glob(tree: &Path, pattern: &str) -> Result<bool, GateError> {
-    let parts = pattern
+    let mut parts = pattern
         .split('/')
         .filter(|part| !part.is_empty() && *part != ".")
         .map(|part| match part {
             "**" => Ok(GlobPart::Recursive),
             ".." => Ok(GlobPart::Parent),
-            _ => Ok(GlobPart::Named(glob::Pattern::new(part)?)),
+            _ => Ok(GlobPart::Named(glob::Pattern::new(&glob_component(part))?)),
         })
         .collect::<Result<Vec<GlobPart>, GateError>>()?;
     if parts.is_empty() {
         return Ok(false);
+    }
+    if pattern.ends_with('/') {
+        parts.push(GlobPart::Directory);
     }
     Ok(glob_matches(tree, &parts))
 }
@@ -676,6 +721,12 @@ fn glob_matches(base: &Path, parts: &[GlobPart]) -> bool {
             }
             glob_matches(&parent, rest)
         }
+        GlobPart::Directory => {
+            rest.is_empty()
+                && fs::metadata(base)
+                    .map(|meta| meta.is_dir())
+                    .unwrap_or(false)
+        }
         GlobPart::Named(pattern) => {
             let Ok(entries) = fs::read_dir(base) else {
                 return false;
@@ -691,12 +742,7 @@ fn glob_matches(base: &Path, parts: &[GlobPart]) -> bool {
                 if rest.is_empty() {
                     return true;
                 }
-                if entry
-                    .file_type()
-                    .map(|kind| kind.is_dir())
-                    .unwrap_or(false)
-                    && glob_matches(&entry.path(), rest)
-                {
+                if entry.path().is_dir() && glob_matches(&entry.path(), rest) {
                     return true;
                 }
             }

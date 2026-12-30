@@ -9,7 +9,9 @@ use std::rc::Rc;
 use std::sync::{LazyLock, OnceLock};
 
 use ai_council::models::{Job, Task, ValidationCommand, Violation, parse};
-use ai_council::security::sandbox::{self, Completed, Limits, Sandbox, SandboxUnavailable};
+use ai_council::security::packages::Registries;
+use ai_council::security::sandbox::{self, Completed, Limits, Sandbox};
+use ai_council::security::supplies::{Supplies, SuppliesError};
 use ai_council::validation::gate::{Gate, OFFLINE, Sleep, SupplyRunner};
 use ai_council::workspace::Workspaces;
 use async_trait::async_trait;
@@ -54,7 +56,7 @@ impl SupplyRunner for NoSandbox {
         _timeout: f64,
         _log: Option<&Path>,
         _cancel: CancellationToken,
-    ) -> Result<Completed, SandboxUnavailable> {
+    ) -> Result<Completed, SuppliesError> {
         panic!("a sandbox must not start")
     }
 }
@@ -70,8 +72,8 @@ impl SupplyRunner for SandboxSupply {
         timeout: f64,
         log: Option<&Path>,
         cancel: CancellationToken,
-    ) -> Result<Completed, SandboxUnavailable> {
-        sandbox::run(box_, command, timeout, &base::slice(), log, cancel).await
+    ) -> Result<Completed, SuppliesError> {
+        Ok(sandbox::run(box_, command, timeout, &base::slice(), log, cancel).await?)
     }
 }
 
@@ -90,7 +92,7 @@ impl SupplyRunner for OfflineSupply {
         _timeout: f64,
         _log: Option<&Path>,
         _cancel: CancellationToken,
-    ) -> Result<Completed, SandboxUnavailable> {
+    ) -> Result<Completed, SuppliesError> {
         let call = self.calls.get();
         self.calls.set(call + 1);
         if self.passed && call >= self.away {
@@ -115,7 +117,7 @@ impl SupplyRunner for ScriptedSupply {
         _timeout: f64,
         _log: Option<&Path>,
         _cancel: CancellationToken,
-    ) -> Result<Completed, SandboxUnavailable> {
+    ) -> Result<Completed, SuppliesError> {
         self.calls.set(self.calls.get() + 1);
         let mut responses = self.responses.borrow_mut();
         if responses.is_empty() {
@@ -622,9 +624,9 @@ impl SupplyRunner for PendingSupply {
         _timeout: f64,
         _log: Option<&Path>,
         _cancel: CancellationToken,
-    ) -> Result<Completed, SandboxUnavailable> {
+    ) -> Result<Completed, SuppliesError> {
         self.started.set(true);
-        std::future::pending::<Result<Completed, SandboxUnavailable>>().await
+        std::future::pending::<Result<Completed, SuppliesError>>().await
     }
 }
 
@@ -690,7 +692,7 @@ async fn test_latin1_change_patch_keeps_the_original_bytes() {
 }
 
 #[tokio::test]
-async fn test_required_artifacts_do_not_follow_directory_symlinks() {
+async fn test_recursive_required_artifact_does_not_follow_directory_symlinks() {
     local(async {
         let _serial = serial().await;
         ensure_person();
@@ -730,7 +732,11 @@ async fn test_required_artifacts_do_not_follow_directory_symlinks() {
         };
         let head = fixture.spaces.head("j", None).await.expect("head");
         let task = task(json!({
-            "required_artifacts": ["docs/**/report.json", "docs/*/report.json"],
+            "required_artifacts": [
+                "docs/**/report.json",
+                "docs/*/report.json",
+                "docs/link/report.json"
+            ],
             "validation": [{"run": "true"}]
         }));
         let gate = gate(&fixture, Rc::new(NoSandbox), None);
@@ -748,20 +754,234 @@ async fn test_required_artifacts_do_not_follow_directory_symlinks() {
         assert!(results.is_empty());
         assert_eq!(
             missing,
-            vec![
-                Violation {
-                    path: "docs/**/report.json".to_string(),
-                    rule: "required file is missing".to_string(),
-                },
-                Violation {
-                    path: "docs/*/report.json".to_string(),
-                    rule: "required file is missing".to_string(),
-                },
-            ]
+            vec![Violation {
+                path: "docs/**/report.json".to_string(),
+                rule: "required file is missing".to_string(),
+            }]
         );
         assert!(!fixture.spaces.tree("j", "check-symlink").exists());
     })
     .await;
+}
+
+#[tokio::test]
+async fn test_named_symlinks_to_directories_are_followed() {
+    local(async {
+        let _serial = serial().await;
+        ensure_person();
+        let tmp = tempfile::tempdir().expect("temporary folder");
+        let source = tmp.path().join("source");
+        fs::create_dir_all(source.join("docs").join("v1")).expect("docs/v1 folder");
+        fs::write(source.join("app.py"), "x = 1\n").expect("write app.py");
+        fs::write(source.join("docs").join("v1").join("report.json"), "{}")
+            .expect("write report");
+        std::os::unix::fs::symlink("v1", source.join("docs").join("current"))
+            .expect("symlink docs/current");
+        base::git(&source, &["init", "-qb", "main"]);
+        base::git(&source, &["add", "-A"]);
+        base::git(
+            &source,
+            &[
+                "-c",
+                "user.name=u",
+                "-c",
+                "user.email=u@x",
+                "commit",
+                "-qm",
+                "1",
+            ],
+        );
+        let spaces = Rc::new(Workspaces::new(tmp.path().join("trees")));
+        fs::create_dir_all(&spaces.root).expect("workspaces root");
+        spaces.create("j", &source).await.expect("create workspace");
+        let tree = spaces.open("j", "t").await.expect("open task worktree");
+        let artifacts = tmp.path().join("artifacts");
+        let fixture = Fixture {
+            _tmp: tmp,
+            spaces,
+            artifacts,
+            tree,
+        };
+        let head = fixture.spaces.head("j", None).await.expect("head");
+        let task = task(json!({
+            "required_artifacts": [
+                "docs/current/report.json",
+                "docs/*/report.json",
+                "docs/**/report.json"
+            ]
+        }));
+        let gate = gate(&fixture, Rc::new(NoSandbox), None);
+        let (results, missing) = gate
+            .check(
+                &job(),
+                &task,
+                &head,
+                "check-named-symlink",
+                CancellationToken::new(),
+            )
+            .await
+            .expect("check");
+
+        assert!(results.is_empty());
+        assert!(missing.is_empty(), "{missing:?}");
+        assert!(!fixture.spaces.tree("j", "check-named-symlink").exists());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_glob_evidence_matches_python() {
+    local(async {
+        let _serial = serial().await;
+        ensure_person();
+        let tmp = tempfile::tempdir().expect("temporary folder");
+        let outside = tmp.path().join("outside");
+        fs::create_dir_all(&outside).expect("outside folder");
+        fs::write(outside.join("report.json"), "{}").expect("write outside report");
+        let source = tmp.path().join("source");
+        fs::create_dir_all(source.join("a")).expect("a folder");
+        fs::write(source.join("a").join("b"), "b").expect("write a/b");
+        fs::write(source.join("x"), "x").expect("write x");
+        fs::create_dir_all(source.join("docs")).expect("docs folder");
+        fs::write(source.join("docs").join("report.md"), "r").expect("write docs report");
+        fs::write(source.join(".hidden.md"), "h").expect("write hidden markdown");
+        fs::write(source.join("[unclosed"), "bracket").expect("write bracket file");
+        fs::create_dir_all(source.join("only").join("docs")).expect("only/docs folder");
+        std::os::unix::fs::symlink(&outside, source.join("only").join("docs").join("link"))
+            .expect("symlink only/docs/link");
+        fs::create_dir_all(source.join("inrepo").join("docs").join("v1"))
+            .expect("inrepo/docs/v1 folder");
+        fs::write(
+            source.join("inrepo").join("docs").join("v1").join("report.json"),
+            "{}",
+        )
+        .expect("write inrepo report");
+        std::os::unix::fs::symlink("v1", source.join("inrepo").join("docs").join("current"))
+            .expect("symlink inrepo/docs/current");
+        base::git(&source, &["init", "-qb", "main"]);
+        base::git(&source, &["add", "-A"]);
+        base::git(
+            &source,
+            &[
+                "-c",
+                "user.name=u",
+                "-c",
+                "user.email=u@x",
+                "commit",
+                "-qm",
+                "1",
+            ],
+        );
+        let spaces = Rc::new(Workspaces::new(tmp.path().join("trees")));
+        fs::create_dir_all(&spaces.root).expect("workspaces root");
+        spaces.create("j", &source).await.expect("create workspace");
+        let tree = spaces.open("j", "t").await.expect("open task worktree");
+        let artifacts = tmp.path().join("artifacts");
+        let fixture = Fixture {
+            _tmp: tmp,
+            spaces,
+            artifacts,
+            tree,
+        };
+        let head = fixture.spaces.head("j", None).await.expect("head");
+        // Inputs and expected answers recorded from Python 3.14 Path.glob on this fixture.
+        let cases: [(&str, bool); 14] = [
+            ("./a", true),
+            ("a//b", true),
+            ("**/x", true),
+            ("docs/**", true),
+            ("*.md", true),
+            ("only/docs/**/report.json", false),
+            ("only/docs/*/report.json", true),
+            ("only/docs/link/report.json", true),
+            ("inrepo/docs/**/report.json", true),
+            ("inrepo/docs/*/report.json", true),
+            ("inrepo/docs/current/report.json", true),
+            ("[unclosed", true),
+            ("a/", true),
+            ("x/", false),
+        ];
+        let required: Vec<&str> = cases.iter().map(|(pattern, _)| *pattern).collect();
+        let task = task(json!({"required_artifacts": required}));
+        let gate = gate(&fixture, Rc::new(NoSandbox), None);
+        let (results, missing) = gate
+            .check(
+                &job(),
+                &task,
+                &head,
+                "check-glob-table",
+                CancellationToken::new(),
+            )
+            .await
+            .expect("check");
+
+        assert!(results.is_empty());
+        let expected: Vec<Violation> = cases
+            .iter()
+            .filter(|(_, found)| !found)
+            .map(|(pattern, _)| Violation {
+                path: (*pattern).to_string(),
+                rule: "required file is missing".to_string(),
+            })
+            .collect();
+        assert_eq!(missing, expected);
+        assert!(!fixture.spaces.tree("j", "check-glob-table").exists());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_must_match_matches_python() {
+    let tmp = tempfile::tempdir().expect("temporary folder");
+    let work = tmp.path().join("work");
+    fs::create_dir(&work).expect("work folder");
+    let spaces = Rc::new(Workspaces::new(tmp.path().join("trees")));
+    let calls = Rc::new(Cell::new(0));
+    // Inputs and expected answers recorded from Python 3.14 re.search on each output.
+    let cases: [(&str, &str, bool); 8] = [
+        ("^1 passed$", "1 passed\n", true),
+        ("^PASS(?!\\s)", "PASS\n", false),
+        ("PASS\\Z", "PASS", true),
+        ("PASS\\Z", "PASS\n", false),
+        ("(?m)^ok$", "x\nok\ny\n", true),
+        ("[$]", "$", true),
+        ("[[]ok[]]", "[ok]", true),
+        ("{\"ok\": true}", "{\"ok\": true}", true),
+    ];
+    let responses = cases
+        .iter()
+        .map(|(_, output, _)| completed(0, output, &[]))
+        .collect();
+    let supply = Rc::new(ScriptedSupply {
+        responses: RefCell::new(responses),
+        calls: Rc::clone(&calls),
+    });
+    let gate = Gate::new(
+        spaces,
+        tmp.path().join("artifacts"),
+        Rc::new(tokio::sync::Semaphore::new(1)),
+        Limits::default(),
+        supply,
+        None,
+    );
+    for (pattern, output, expected) in cases {
+        let command: ValidationCommand = parse(json!({
+            "run": "check",
+            "timeout": 30,
+            "must_match": pattern
+        }))
+        .expect("valid command");
+        let result = gate
+            .run(&job(), &work, &command, CancellationToken::new())
+            .await
+            .expect("run check");
+        assert_eq!(
+            result.passed, expected,
+            "pattern {pattern:?} on output {output:?}"
+        );
+        assert_eq!(result.exit_code, 0);
+    }
+    assert_eq!(calls.get(), cases.len());
 }
 
 #[tokio::test]
@@ -981,6 +1201,40 @@ async fn test_passing_check_in_the_sandbox() {
         assert!(report.commands[0].output_tail.contains("1 passed"));
         assert!(report.patch_path.is_some());
         assert!(!fixture.spaces.tree("j", "check-a1").exists());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_passing_check_with_real_supplies() {
+    if !sandbox_available() {
+        return;
+    }
+    local(async {
+        let _serial = serial().await;
+        let fixture = workspace(&[("app.py", "x = 1\n")]).await;
+        fs::write(fixture.tree.join("app.py"), "x = 2\n").expect("write app.py");
+        let (_config, mut settings) = base::settings_fixture();
+        settings.root = fixture._tmp.path().join("settings");
+        settings.slice = base::slice();
+        settings.packages = Registries::default();
+        let supply: Rc<dyn SupplyRunner> = Rc::new(Supplies::new(&settings, None, None));
+        let task = task(json!({
+            "validation": [{
+                "run": "python3 -c 'import app; assert app.x == 2; print(\"1 passed\")'",
+                "must_match": "^1 passed$"
+            }]
+        }));
+        let gate = gate(&fixture, supply, None);
+        let report = gate
+            .judge(&job(), &task, "a1", None, CancellationToken::new())
+            .await
+            .expect("judge");
+
+        assert!(report.passed, "{report:?}");
+        assert_eq!(report.commands.len(), 1);
+        assert_eq!(report.commands[0].exit_code, 0);
+        assert!(report.commands[0].passed);
     })
     .await;
 }
