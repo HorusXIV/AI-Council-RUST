@@ -22,6 +22,7 @@ use ai_council::security::supplies::SuppliesError;
 use ai_council::validation::gate::{Gate, SupplyRunner};
 use async_trait::async_trait;
 use crate::common::base;
+use crate::common::fake_github::Hub;
 use futures_util::future::LocalBoxFuture;
 use serde_json::{json, Value};
 use tempfile::TempDir;
@@ -398,6 +399,7 @@ pub struct TestOffice {
     pub fakes: HashMap<String, Rc<Fake>>,
     pub job: Job,
     pub ids: OrderedMap<String>,
+    pub hub: Option<Rc<Hub>>,
 }
 
 impl Deref for TestOffice {
@@ -408,6 +410,10 @@ impl Deref for TestOffice {
 impl TestOffice {
     pub fn integration(&self, name: &str) -> Option<String> {
         integration(&self.office, &self.job.id, name)
+    }
+
+    pub fn hub(&self) -> Rc<Hub> {
+        Rc::clone(self.hub.as_ref().expect("office has a fake hub"))
     }
 }
 
@@ -420,6 +426,7 @@ pub struct StartOptions {
     pub tasks: Vec<(String, Value)>,
     pub native_runner: bool,
     pub max_file_size: Option<i64>,
+    pub hub: Option<Rc<Hub>>,
 }
 
 impl Default for StartOptions {
@@ -433,6 +440,7 @@ impl Default for StartOptions {
             tasks: Vec::new(),
             native_runner: false,
             max_file_size: None,
+            hub: None,
         }
     }
 }
@@ -446,6 +454,7 @@ impl StartOptions {
     pub fn mode(mut self, mode: &str) -> Self { self.mode = mode.to_string(); self }
     pub fn native_runner(mut self) -> Self { self.native_runner = true; self }
     pub fn max_file_size(mut self, limit: i64) -> Self { self.max_file_size = Some(limit); self }
+    pub fn hub(mut self, hub: Rc<Hub>) -> Self { self.hub = Some(hub); self }
     pub fn task(mut self, key: impl Into<String>, spec: Value) -> Self {
         self.tasks.push((key.into(), spec));
         self
@@ -542,11 +551,13 @@ fn make_office(settings: &Settings, behave: Behave, options: &StartOptions) -> (
     let made = fakes.clone();
     let rc_settings = Rc::new(settings.clone());
     let database = Rc::new(Database::open(&rc_settings.database()).expect("open office database"));
-    let mut office = Orchestrator::new_with_workspaces(
+    let github = options.hub.as_ref().map(|hub| Rc::clone(hub) as Rc<dyn ai_council::orchestrator::pull_requests::GitHubApi>);
+    let mut office = Orchestrator::new_with_github(
         rc_settings,
         database,
         options.max_file_size,
         None,
+        github,
         move |_| adapter_map(&made),
     );
     *office.pressure_fn.borrow_mut() = Rc::new(|_, _| Ok(None));
@@ -636,6 +647,7 @@ pub async fn start(
         fakes,
         job,
         ids,
+        hub: options.hub,
     });
     for fake in made.fakes.values() {
         *fake.office.borrow_mut() = Rc::downgrade(&made);
@@ -658,6 +670,7 @@ pub async fn reopen(
         fakes,
         job,
         ids,
+        hub: options.hub,
     });
     for fake in made.fakes.values() {
         *fake.office.borrow_mut() = Rc::downgrade(&made);

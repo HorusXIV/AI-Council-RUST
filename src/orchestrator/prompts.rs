@@ -746,6 +746,23 @@ pub fn judge(
     earlier: &str,
     reason: &str,
 ) -> Result<String, Incomplete> {
+    judge_limit(agent, pull, objective, description, shown, review, schema, written, earlier, reason, MAX_PROMPT)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn judge_limit(
+    agent: &AgentDef,
+    pull: &Pull,
+    objective: &str,
+    description: &str,
+    shown: &Shown,
+    review: Option<&Review>,
+    schema: &Value,
+    written: bool,
+    earlier: &str,
+    reason: &str,
+    limit: usize,
+) -> Result<String, Incomplete> {
     let found = review.map(|review| review.comments.as_slice()).unwrap_or(&[]);
     let comments: Vec<String> = found
         .iter()
@@ -824,7 +841,7 @@ pub fn judge(
     ];
     join_parts(
         &parts,
-        if written { 2 * MAX_PROMPT } else { MAX_PROMPT },
+        if written { 2 * limit } else { limit },
         true,
     )
 }

@@ -3,6 +3,7 @@
 //! The result of a finished job in the person's repository, as one new branch. That needs the person: either a command
 //! now, or an agreement at the start of the job, which the office keeps when the job is finished.
 
+use std::cell::RefCell;
 use std::fmt;
 use std::fs;
 use std::path::PathBuf;
@@ -19,6 +20,39 @@ use crate::orchestrator::store::{StoreError, TaskStore};
 use crate::security::policy::Reach;
 use crate::security::protected::redact;
 use crate::workspace::{GitError, WorkspaceError, Workspaces};
+
+
+pub type DeliverHook = Rc<
+    dyn Fn(
+        &Settings,
+        &Rc<Database>,
+        &str,
+        Option<&str>,
+        Option<bool>,
+    ) -> Result<Delivered, DeliveryError>,
+>;
+
+thread_local! {
+    static DELIVER_HOOK: RefCell<Option<DeliverHook>> = RefCell::new(None);
+}
+
+pub fn set_deliver_hook(hook: Option<DeliverHook>) {
+    DELIVER_HOOK.with(|cell| *cell.borrow_mut() = hook);
+}
+
+async fn deliver_call(
+    settings: &Settings,
+    db: &Rc<Database>,
+    job_id: &str,
+    branch: Option<&str>,
+    again: Option<bool>,
+) -> Result<Delivered, DeliveryError> {
+    let hook = DELIVER_HOOK.with(|cell| cell.borrow().clone());
+    if let Some(hook) = hook {
+        return hook(settings, db, job_id, branch, again);
+    }
+    deliver(settings, db, job_id, branch, again).await
+}
 
 pub const AGREED: &str = "deliver:"; // and the id of the job
 
@@ -243,13 +277,13 @@ pub async fn keep(settings: &Settings, db: &Rc<Database>, job_id: &str) -> Resul
             ))
             .into());
         }
-        match deliver(settings, db, job_id, None, Some(true)).await {
+        match deliver_call(settings, db, job_id, None, Some(true)).await {
             Err(DeliveryError::Workspace(WorkspaceError::Source(_))) => {
                 let store = TaskStore::new(Rc::clone(db));
                 let decisions = Decisions::new(Rc::clone(db), TaskStore::new(Rc::clone(db)));
                 let job = store.job(job_id)?;
                 let name = describe(&store, &decisions, &job)?.branch;
-                deliver(
+                deliver_call(
                     settings,
                     db,
                     job_id,
