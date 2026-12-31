@@ -364,6 +364,8 @@ pub fn settings() -> TestSettings {
         tick: 0.2,
         premium_batch_window: 0.0,
         premium_batch_size: 5,
+        review_batch_window: 45.0,
+        review_batch_size: 4,
         message_wait: 3600.0,
     };
     settings.computer = Computer::default();

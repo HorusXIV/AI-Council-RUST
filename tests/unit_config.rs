@@ -147,7 +147,7 @@ fn mistakes_are_reported() {
 
 #[test]
 fn a_subscription_is_never_called_local() {
-    for kind in ["claude", "codex", "antigravity"] {
+    for kind in ["claude", "codex", "antigravity", "grok"] {
         for reach in ["machine", "fhnw"] {
             let root = root();
             write_agent(root.path(), &[]);
@@ -248,10 +248,13 @@ fn shipped_configuration_and_agents_load() {
     assert_eq!(settings.concurrency, Concurrency::default());
     assert_eq!(settings.timing, Timing::default());
     assert_eq!(settings.sandbox, Limits::default());
+    assert_eq!(settings.build_sandbox, None);
+    assert_eq!(settings.build_limits(), settings.sandbox);
     assert_eq!(
         settings.computer,
         Computer {
             keep_awake: true,
+            keep_awake_lid: false,
             keep_days: 14.0
         }
     );
@@ -297,6 +300,8 @@ fn shipped_configuration_and_agents_load() {
     assert_eq!(planet.ocr.as_deref(), Some("glm-ocr"));
     assert_eq!(planet.max_turns, None);
     assert_eq!(planet.max_per_day, None);
+    assert_eq!(planet.max_usage, None);
+    assert_eq!(planet.allowance_prefix, None);
     for name in ["claude", "codex", "antigravity"] {
         let provider = settings.providers.get(name).expect(name);
         assert_eq!(provider.kind, name);
@@ -304,6 +309,13 @@ fn shipped_configuration_and_agents_load() {
         assert!(!provider.enabled);
         assert_eq!(provider.max_turns, Some(1));
         assert_eq!(provider.max_per_day, Some(25));
+        assert_eq!(provider.max_usage, None);
+        let expected_prefix = if name == "antigravity" {
+            Some("gemini")
+        } else {
+            None
+        };
+        assert_eq!(provider.allowance_prefix.as_deref(), expected_prefix);
     }
 
     let balanced = settings.modes.get("balanced").expect("balanced");
@@ -362,6 +374,8 @@ fn settings_defaults_and_order() {
     assert_eq!(settings.concurrency, Concurrency::default());
     assert_eq!(settings.timing, Timing::default());
     assert_eq!(settings.sandbox, Limits::default());
+    assert_eq!(settings.build_sandbox, None);
+    assert_eq!(settings.build_limits(), Limits::default());
     assert_eq!(settings.computer, Computer::default());
     assert_eq!(settings.web, Web::default());
     assert_eq!(settings.github, GitHub::default());
@@ -428,6 +442,27 @@ fn settings_defaults_and_order() {
         ordered.staff().iter().cloned().collect::<Vec<_>>(),
         ["zoe", "ada"]
     );
+    let value = serde_json::to_value(&settings).expect("serialize settings");
+    assert_eq!(
+        keys(value.as_object().expect("settings object")),
+        [
+            "root",
+            "concurrency",
+            "timing",
+            "sandbox",
+            "build_sandbox",
+            "computer",
+            "web",
+            "github",
+            "packages",
+            "mode",
+            "modes",
+            "fhnw_allowed",
+            "slice",
+            "providers",
+            "agents",
+        ]
+    );
 
     let error = parse::<Settings>(json!({
         "root": "/r",
@@ -464,18 +499,20 @@ fn configuration_types_have_python_defaults_and_validators() {
             ocr: None,
             max_turns: None,
             max_per_day: None,
+            max_usage: None,
+            allowance_prefix: None,
         }
     );
     let external: ProviderConfig =
         parse(json!({"kind": "mock", "reach": "external"})).unwrap();
     assert_eq!(external.max_turns, Some(1));
-    assert_eq!(external.max_per_day, Some(25));
+    assert_eq!(external.max_per_day, None);
     let explicit: ProviderConfig =
         parse(json!({"kind": "opencode", "reach": "external", "max_turns": 4, "max_per_day": 3}))
             .unwrap();
     assert_eq!(explicit.max_turns, Some(4));
     assert_eq!(explicit.max_per_day, Some(3));
-    for kind in ["claude", "codex", "antigravity"] {
+    for kind in ["claude", "codex", "antigravity", "grok"] {
         for reach in ["machine", "fhnw"] {
             let error = parse::<ProviderConfig>(json!({"kind": kind, "reach": reach}))
                 .expect_err("subscription at local reach");
@@ -485,11 +522,88 @@ fn configuration_types_have_python_defaults_and_validators() {
             );
         }
     }
+    for (kind, reach) in [
+        ("opencode", "machine"),
+        ("claude", "external"),
+        ("codex", "external"),
+        ("antigravity", "external"),
+        ("grok", "external"),
+        ("openai_api", "fhnw"),
+        ("openai_api", "external"),
+        ("mock", "machine"),
+    ] {
+        let provider: ProviderConfig =
+            parse(json!({"kind": kind, "reach": reach})).expect("known provider kind");
+        assert_eq!(provider.kind, kind);
+        assert_eq!(provider.reach.to_string(), reach);
+    }
+    let antigravity: ProviderConfig =
+        parse(json!({"kind": "antigravity", "reach": "external"})).unwrap();
+    assert_eq!(
+        (
+            antigravity.max_turns,
+            antigravity.max_per_day,
+            antigravity.max_usage,
+            antigravity.allowance_prefix.as_deref()
+        ),
+        (Some(1), None, None, Some("gemini"))
+    );
+    let prefixed: ProviderConfig = parse(json!({
+        "kind": "antigravity",
+        "reach": "external",
+        "allowance_prefix": "3p"
+    }))
+    .unwrap();
+    assert_eq!(prefixed.allowance_prefix.as_deref(), Some("3p"));
     let error = parse::<ProviderConfig>(json!({"kind": "x", "reach": "machine"}))
         .expect_err("unknown kind");
     assert_eq!(
         error.reason,
-        "Input should be 'opencode', 'claude', 'codex', 'antigravity' or 'mock'"
+        "Input should be 'opencode', 'claude', 'codex', 'antigravity', 'grok', 'openai_api' or 'mock'"
+    );
+    for (value, expected) in [
+        (json!({"kind": "mock", "reach": "machine", "max_usage": 0}), "Input should be greater than 0"),
+        (
+            json!({"kind": "mock", "reach": "machine", "max_usage": -0.1}),
+            "Input should be greater than 0",
+        ),
+        (
+            json!({"kind": "mock", "reach": "machine", "max_usage": 0.9500001}),
+            "Input should be less than or equal to 0.95",
+        ),
+        (
+            json!({"kind": "mock", "reach": "machine", "max_usage": 1.0}),
+            "Input should be less than or equal to 0.95",
+        ),
+        (
+            json!({"kind": "mock", "reach": "machine", "allowance_prefix": 3}),
+            "Input should be a valid string",
+        ),
+    ] {
+        let error = parse::<ProviderConfig>(value).expect_err("invalid provider value");
+        assert_eq!(error.reason, expected);
+    }
+    assert_eq!(
+        parse::<ProviderConfig>(json!({
+            "kind": "mock",
+            "reach": "machine",
+            "max_usage": 0.95,
+            "allowance_prefix": "gemini"
+        }))
+        .unwrap()
+        .max_usage,
+        Some(0.95)
+    );
+    assert_eq!(
+        parse::<ProviderConfig>(json!({
+            "kind": "mock",
+            "reach": "machine",
+            "max_usage": null,
+            "allowance_prefix": null
+        }))
+        .unwrap()
+        .max_usage,
+        None
     );
     assert!(
         parse::<ProviderConfig>(json!({
@@ -575,8 +689,91 @@ fn configuration_types_have_python_defaults_and_validators() {
             tick: 5.0,
             premium_batch_window: 600.0,
             premium_batch_size: 5,
+            review_batch_window: 45.0,
+            review_batch_size: 4,
             message_wait: 3600.0,
         }
+    );
+    assert_eq!(
+        parse::<Timing>(json!({"review_batch_window": 0}))
+            .unwrap()
+            .review_batch_window,
+        0.0
+    );
+    assert_eq!(
+        parse::<Timing>(json!({"review_batch_window": -0.1}))
+            .unwrap_err()
+            .reason,
+        "Input should be greater than or equal to 0"
+    );
+    assert_eq!(
+        parse::<Timing>(json!({"review_batch_window": "x"}))
+            .unwrap_err()
+            .reason,
+        "Input should be a valid number, unable to parse string as a number"
+    );
+    assert_eq!(
+        parse::<Timing>(json!({"review_batch_window": null}))
+            .unwrap_err()
+            .reason,
+        "Input should be a valid number"
+    );
+    for size in [1, 10] {
+        assert_eq!(
+            parse::<Timing>(json!({"review_batch_size": size}))
+                .unwrap()
+                .review_batch_size,
+            size
+        );
+    }
+    assert_eq!(
+        parse::<Timing>(json!({"review_batch_size": 0}))
+            .unwrap_err()
+            .reason,
+        "Input should be greater than or equal to 1"
+    );
+    assert_eq!(
+        parse::<Timing>(json!({"review_batch_size": 11}))
+            .unwrap_err()
+            .reason,
+        "Input should be less than or equal to 10"
+    );
+    assert_eq!(
+        parse::<Timing>(json!({"review_batch_size": null}))
+            .unwrap_err()
+            .reason,
+        "Input should be a valid integer"
+    );
+    assert_eq!(
+        parse::<Timing>(json!({"review_batch_size": 4.5}))
+            .unwrap_err()
+            .reason,
+        "Input should be a valid integer, got a number with a fractional part"
+    );
+    assert_eq!(
+        parse::<Computer>(json!({})).unwrap(),
+        Computer {
+            keep_awake: false,
+            keep_awake_lid: false,
+            keep_days: 14.0,
+        }
+    );
+    assert!(
+        parse::<Computer>(json!({"keep_awake_lid": true}))
+            .unwrap()
+            .keep_awake_lid
+    );
+    assert_eq!(
+        parse::<Computer>(json!({"keep_awake_lid": 2}))
+            .unwrap_err()
+            .reason,
+        "Input should be a valid boolean, unable to interpret input"
+    );
+    assert_eq!(
+        parse::<Computer>(json!({"keep_awake_lid": null}))
+            .unwrap_err()
+            .reason,
+        "Input should be a valid boolean"
     );
     assert_eq!(
         parse::<Computer>(json!({"keep_days": 0}))
@@ -633,6 +830,88 @@ fn configuration_types_have_python_defaults_and_validators() {
     );
     assert!(parse::<Limits>(json!({"extra": 1})).is_err());
     assert!(parse::<Registries>(json!({"hosts": [1]})).is_err());
+    assert!(parse::<Timing>(json!({"extra": 1})).is_err());
+    assert!(parse::<Computer>(json!({"extra": 1})).is_err());
+    assert!(parse::<Web>(json!({"extra": 1})).is_err());
+    assert!(parse::<GitHub>(json!({"extra": 1})).is_err());
+    assert!(parse::<Registries>(json!({"extra": 1})).is_err());
+    assert!(
+        parse::<Settings>(json!({
+            "root": "/r",
+            "extra": 1,
+            "providers": {},
+            "agents": {}
+        }))
+        .is_err()
+    );
+
+    let with_build: Settings = parse(json!({
+        "root": "/r",
+        "build_sandbox": {"memory_mb": 1024, "cpus": 1.5},
+        "providers": {},
+        "agents": {}
+    }))
+    .unwrap();
+    assert_eq!(
+        with_build.build_limits(),
+        Limits {
+            memory_mb: 1024,
+            cpus: 1.5,
+            ..Limits::default()
+        }
+    );
+    let fallback: Settings = parse(json!({
+        "root": "/r",
+        "sandbox": {"memory_mb": 2048},
+        "build_sandbox": null,
+        "providers": {},
+        "agents": {}
+    }))
+    .unwrap();
+    assert_eq!(fallback.build_sandbox, None);
+    assert_eq!(fallback.build_limits().memory_mb, 2048);
+    assert_eq!(
+        parse::<Settings>(json!({
+            "root": "/r",
+            "build_sandbox": {},
+            "providers": {},
+            "agents": {}
+        }))
+        .unwrap()
+        .build_sandbox,
+        Some(Limits::default())
+    );
+    for value in [json!([1]), json!(5), json!("x"), json!(true)] {
+        let error = parse::<Settings>(json!({
+            "root": "/r",
+            "build_sandbox": value,
+            "providers": {},
+            "agents": {}
+        }))
+        .expect_err("build_sandbox is not a table");
+        assert_eq!(
+            error.reason,
+            "Input should be a valid dictionary or instance of Limits"
+        );
+    }
+    assert!(
+        parse::<Settings>(json!({
+            "root": "/r",
+            "build_sandbox": {"extra": 1},
+            "providers": {},
+            "agents": {}
+        }))
+        .is_err()
+    );
+    let error = parse::<Settings>(json!({
+        "root": "/r",
+        "build_sandbox": {"memory_mb": null},
+        "providers": {},
+        "agents": {}
+    }))
+    .expect_err("build_sandbox memory_mb is not an integer");
+    assert_eq!(error.path, "build_sandbox.memory_mb");
+    assert_eq!(error.reason, "Input should be a valid integer");
 }
 
 #[test]
@@ -730,6 +1009,8 @@ fn settings_fixture_from_common_loads() {
     assert_eq!(settings.reach("ada"), Reach::Fhnw);
     assert_eq!(settings.reach("claude"), Reach::External);
     assert_eq!(settings.providers.get("claude").unwrap().max_turns, Some(1));
+    assert_eq!(settings.providers.get("claude").unwrap().max_per_day, None);
+    assert_eq!(settings.providers.get("codex").unwrap().max_per_day, None);
     assert_eq!(settings.staff().get("ben-2").unwrap().id, "ben-2");
     assert!(settings.staff().get("claude-2").is_none());
     assert_eq!(base::provider_config("fhnw", None).max_turns, None);
@@ -899,6 +1180,30 @@ fn configuration_coerces_values_like_the_reference() {
     assert!(parse::<Computer>(json!({"keep_awake": "yes"}))
         .expect("computer")
         .keep_awake);
+    assert!(
+        parse::<Computer>(json!({"keep_awake_lid": "yes"}))
+            .expect("computer")
+            .keep_awake_lid
+    );
+    assert_eq!(
+        parse::<ProviderConfig>(json!({
+            "kind": "mock",
+            "reach": "machine",
+            "max_usage": "0.9"
+        }))
+        .expect("provider")
+        .max_usage,
+        Some(0.9)
+    );
+    let timing = parse::<Timing>(json!({
+        "review_batch_window": "45",
+        "review_batch_size": "4"
+    }))
+    .expect("timing");
+    assert_eq!(
+        (timing.review_batch_window, timing.review_batch_size),
+        (45.0, 4)
+    );
     assert!(parse::<GitHub>(json!({"enabled": "true", "look_every": "30"}))
         .expect("github")
         .enabled);

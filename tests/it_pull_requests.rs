@@ -285,6 +285,9 @@ async fn test_a_senior_who_wants_to_see_the_corrections() {
         let src = source(tmp.path());
         let shared = shared(tmp.path(), &src);
         let mut config = settings();
+        for name in ["claude", "codex"] {
+            config.providers.get_mut(name).unwrap().max_per_day = Some(25);
+        }
         let first = decision("show_fixes", "Unsafe", &[], &["Guard it", "Lock it"]);
         let o = office(
             &mut config,
