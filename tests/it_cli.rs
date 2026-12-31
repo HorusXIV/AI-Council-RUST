@@ -11,13 +11,12 @@ use std::rc::Rc;
 
 use ai_council::config::load;
 use ai_council::db::Database;
-use ai_council::models::{DataPolicy, JobState, TaskState as S};
+use ai_council::models::{DataPolicy, TaskState as S};
 use ai_council::orchestrator::office::{KILL, PAUSED};
 use ai_council::orchestrator::providers::Providers;
 use ai_council::orchestrator::pull_requests::Pulls;
 use ai_council::orchestrator::store::{TaskFields, TaskStore};
 use common::base;
-use serde_json::Value;
 use tempfile::TempDir;
 
 const BIN: &str = env!("CARGO_BIN_EXE_ai-council");
@@ -82,7 +81,6 @@ impl Root {
 struct Run {
     code: i32,
     stdout: String,
-    stderr: String,
 }
 
 fn run_with(
@@ -121,7 +119,6 @@ fn run_with(
     Run {
         code: output.status.code().unwrap_or(-1),
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
     }
 }
 
@@ -138,12 +135,6 @@ fn call_env(root: &Root, args: &[&str], envs: &[(&str, String)]) -> (i32, String
 
 fn call(root: &Root, args: &[&str]) -> (i32, String) {
     call_env(root, args, &[])
-}
-
-fn call_raw(root: &Root, args: &[&str]) -> (i32, String) {
-    let args: Vec<String> = args.iter().map(|arg| (*arg).to_string()).collect();
-    let run = run_with(root, &args, &[], None);
-    (run.code, run.stdout)
 }
 
 fn submit(root: &Root, source: &Path, more: &[&str]) -> (i32, String) {
@@ -308,10 +299,8 @@ fn test_no_external_provider_sees_a_job_that_did_not_allow_it() {
 }
 
 struct OnGithub {
-    source: PathBuf,
     bin: PathBuf,
     asked: PathBuf,
-    folder: PathBuf,
 }
 
 impl OnGithub {
@@ -326,12 +315,7 @@ impl OnGithub {
         let bin = tmp.join("bin");
         fs::create_dir(&bin).unwrap();
         let asked = tmp.join("asked");
-        let gh = OnGithub {
-            source: source.to_path_buf(),
-            bin,
-            asked,
-            folder: tmp.to_path_buf(),
-        };
+        let gh = OnGithub { bin, asked };
         gh.say(true, 0);
         gh
     }
@@ -350,11 +334,6 @@ impl OnGithub {
         let mut permissions = fs::metadata(&program).unwrap().permissions();
         permissions.set_mode(0o755);
         fs::set_permissions(&program, permissions).unwrap();
-    }
-
-    fn env(&self) -> Vec<(&'static str, String)> {
-        let path = std::env::var("PATH").unwrap_or_default();
-        vec![("PATH", format!("{}:{path}", self.bin.display()))]
     }
 
     fn path(&self) -> String {

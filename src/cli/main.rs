@@ -211,14 +211,6 @@ fn invalid_choice(
     )
 }
 
-fn missing_required(key: &str, prefix: &str, names: &[String]) -> ParseExit {
-    error_exit(
-        key,
-        prefix,
-        &format!("the following arguments are required: {}", names.join(", ")),
-    )
-}
-
 /// The parsed options and arguments of one command.
 #[derive(Clone, Debug, Default)]
 pub struct Args {
@@ -370,7 +362,6 @@ enum PosKind {
 #[derive(Clone, Copy, Debug)]
 struct PosSpec {
     id: &'static str,
-    display: &'static str,
     kind: PosKind,
 }
 
@@ -1058,7 +1049,6 @@ fn parse_command(cmd: &str, tokens: &[String], extras: &mut Vec<String>) -> Pars
             ]);
             positional = Some(PosSpec {
                 id: "objective",
-                display: "objective",
                 kind: PosKind::Optional,
             });
             required.push(("--repo", "--repo"));
@@ -1076,7 +1066,6 @@ fn parse_command(cmd: &str, tokens: &[String], extras: &mut Vec<String>) -> Pars
             ]);
             positional = Some(PosSpec {
                 id: "wish",
-                display: "wish",
                 kind: PosKind::Star,
             });
         }
@@ -1085,14 +1074,12 @@ fn parse_command(cmd: &str, tokens: &[String], extras: &mut Vec<String>) -> Pars
             options.push(flag_opt("--all", "--all"));
             positional = Some(PosSpec {
                 id: "id",
-                display: "id",
                 kind: PosKind::Optional,
             });
         }
         "status" | "decisions" => {
             positional = Some(PosSpec {
                 id: "job",
-                display: "job",
                 kind: PosKind::Optional,
             });
         }
@@ -1103,7 +1090,6 @@ fn parse_command(cmd: &str, tokens: &[String], extras: &mut Vec<String>) -> Pars
             ]);
             positional = Some(PosSpec {
                 id: "id",
-                display: "id",
                 kind: PosKind::One,
             });
             required.push(("id", "id"));
@@ -1113,7 +1099,6 @@ fn parse_command(cmd: &str, tokens: &[String], extras: &mut Vec<String>) -> Pars
         "login" => {
             positional = Some(PosSpec {
                 id: "program",
-                display: "program",
                 kind: PosKind::One,
             });
             required.push(("program", "program"));
@@ -1121,7 +1106,6 @@ fn parse_command(cmd: &str, tokens: &[String], extras: &mut Vec<String>) -> Pars
         "read" => {
             positional = Some(PosSpec {
                 id: "files",
-                display: "FILE",
                 kind: PosKind::Plus,
             });
             required.push(("files", "FILE"));
@@ -1130,7 +1114,6 @@ fn parse_command(cmd: &str, tokens: &[String], extras: &mut Vec<String>) -> Pars
             options.push(value_opt("--limit"));
             positional = Some(PosSpec {
                 id: "words",
-                display: "words",
                 kind: PosKind::Plus,
             });
             required.push(("words", "words"));
@@ -1139,7 +1122,6 @@ fn parse_command(cmd: &str, tokens: &[String], extras: &mut Vec<String>) -> Pars
             options.push(value_opt("--document"));
             positional = Some(PosSpec {
                 id: "question",
-                display: "question",
                 kind: PosKind::Plus,
             });
             required.push(("question", "question"));
@@ -1151,7 +1133,6 @@ fn parse_command(cmd: &str, tokens: &[String], extras: &mut Vec<String>) -> Pars
             ]);
             positional = Some(PosSpec {
                 id: "id",
-                display: "id",
                 kind: PosKind::Optional,
             });
         }
@@ -1167,14 +1148,12 @@ fn parse_command(cmd: &str, tokens: &[String], extras: &mut Vec<String>) -> Pars
         "pause" | "resume" => {
             positional = Some(PosSpec {
                 id: "provider",
-                display: "provider",
                 kind: PosKind::Optional,
             });
         }
         "approve" | "reject" | "retry" | "cancel" => {
             positional = Some(PosSpec {
                 id: "id",
-                display: "id",
                 kind: PosKind::One,
             });
             required.push(("id", "id"));
@@ -1371,13 +1350,11 @@ fn parse_msg(tokens: &[String], extras: &mut Vec<String>) -> ParseResult<Args> {
     let positional = if action == "read" {
         Some(PosSpec {
             id: "job",
-            display: "job",
             kind: PosKind::Optional,
         })
     } else {
         Some(PosSpec {
             id: "body",
-            display: "body",
             kind: PosKind::One,
         })
     };

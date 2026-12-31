@@ -3,14 +3,20 @@ mod common;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
+use std::net::{TcpListener as StdListener, TcpStream as StdStream};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::str::FromStr;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use ai_council::direct::{Direct, DirectError, DirectOptions};
 use ai_council::documents::intake::{Taken, id, take_in};
-use ai_council::documents::library::{Library, Source};
+use ai_council::documents::library::{Entry, Library, Source};
 use ai_council::documents::ocr::{Ocr, PictureReader, What};
 use ai_council::documents::pages::{Kind, Page};
 use ai_council::documents::reader::{PageSource, Reader, ReaderError, Unreadable};
@@ -305,12 +311,574 @@ async fn test_pictures_that_nobody_reads_are_named() {
     }
 }
 
-// deferred: tests/integration/test_documents.py::test_the_commands: needs cli::documents
-// deferred: tests/integration/test_documents.py::test_a_question: needs cli::documents
-// deferred: tests/integration/test_documents.py::test_a_job_with_documents: needs cli::documents, orchestrator and common::fake_office
-// deferred: tests/integration/test_documents.py::test_a_stopped_office_reads_nothing: needs cli::documents and control
-// deferred: tests/integration/test_documents.py::test_one_broken_file_does_not_stop_the_others: needs cli::documents
-// deferred: tests/integration/test_documents.py::test_documents_never_go_to_an_external_provider: needs cli::documents
+// -- the commands as a program ---------------------------------------------------------------------
+
+const BIN: &str = env!("CARGO_BIN_EXE_ai-council");
+static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+fn toml_string(text: &str) -> String {
+    serde_json::to_string(text).expect("serialize string")
+}
+
+fn copy_folder(from: &Path, to: &Path) {
+    fs::create_dir_all(to).expect("create folder");
+    for entry in fs::read_dir(from).expect("read folder") {
+        let entry = entry.expect("entry");
+        let name = entry.file_name();
+        if name == "local.toml" {
+            continue;
+        }
+        let target = to.join(&name);
+        if entry.file_type().expect("file type").is_dir() {
+            copy_folder(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).expect("copy file");
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct SeenDocRequest {
+    authorization: Option<String>,
+    body: Value,
+}
+
+struct MockState {
+    requests: Mutex<Vec<SeenDocRequest>>,
+}
+
+struct MockServer {
+    url: String,
+    state: Arc<MockState>,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+fn read_doc_request(stream: &mut StdStream) -> Option<(Option<String>, Value)> {
+    let mut buffer = Vec::new();
+    let header_end = loop {
+        let mut chunk = [0u8; 4096];
+        let read = stream.read(&mut chunk).ok()?;
+        if read == 0 {
+            return None;
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+        if let Some(position) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
+            break position + 4;
+        }
+    };
+    let headers = String::from_utf8_lossy(&buffer[..header_end]).into_owned();
+    let length = headers
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            if name.eq_ignore_ascii_case("content-length") {
+                value.trim().parse::<usize>().ok()
+            } else {
+                None
+            }
+        })
+        .unwrap_or(0);
+    while buffer.len() < header_end + length {
+        let mut chunk = [0u8; 4096];
+        let read = stream.read(&mut chunk).ok()?;
+        if read == 0 {
+            return None;
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+    }
+    let body = serde_json::from_slice::<Value>(&buffer[header_end..header_end + length]).ok()?;
+    let authorization = headers.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        if name.eq_ignore_ascii_case("authorization") {
+            Some(value.trim().to_string())
+        } else {
+            None
+        }
+    });
+    Some((authorization, body))
+}
+
+fn respond_doc(stream: &mut StdStream, status: u16, content_type: &str, body: &str) {
+    let reason = if status == 200 { "OK" } else { "Bad Request" };
+    let response = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = stream.write_all(response.as_bytes());
+    let _ = stream.flush();
+}
+
+fn handle_doc_request(mut stream: StdStream, state: &MockState) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let Some((authorization, body)) = read_doc_request(&mut stream) else {
+        return;
+    };
+    state.requests.lock().expect("requests").push(SeenDocRequest {
+        authorization,
+        body: body.clone(),
+    });
+    let schema = body
+        .pointer("/response_format/json_schema/schema/properties")
+        .and_then(Value::as_object);
+    let content = if schema.is_some_and(|properties| properties.contains_key("answer")) {
+        json!({
+            "answer": "It is \u{1b}[31m there.",
+            "passages": [1, 9],
+        })
+        .to_string()
+    } else {
+        "the scanned \u{1b}[31m needle".to_string()
+    };
+    let answer = json!({
+        "choices": [{"message": {"content": content}, "finish_reason": "stop"}],
+    })
+    .to_string();
+    respond_doc(&mut stream, 200, "application/json", &answer);
+}
+
+impl MockServer {
+    fn new() -> Self {
+        let listener = StdListener::bind("127.0.0.1:0").expect("bind mock server");
+        let address = listener.local_addr().expect("address");
+        listener.set_nonblocking(true).expect("nonblocking listener");
+        let state = Arc::new(MockState {
+            requests: Mutex::new(Vec::new()),
+        });
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_state = Arc::clone(&state);
+        let thread_stop = Arc::clone(&stop);
+        let thread = thread::spawn(move || {
+            while !thread_stop.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((stream, _)) => handle_doc_request(stream, &thread_state),
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(2));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        MockServer {
+            url: format!("http://{address}/v1"),
+            state,
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    fn requests(&self) -> Vec<SeenDocRequest> {
+        self.state.requests.lock().expect("requests").clone()
+    }
+
+    fn count(&self) -> usize {
+        self.state.requests.lock().expect("requests").len()
+    }
+
+    fn clear(&self) {
+        self.state.requests.lock().expect("requests").clear();
+    }
+
+    fn models(&self) -> Vec<String> {
+        self.requests()
+            .into_iter()
+            .filter_map(|request| {
+                request
+                    .body
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .collect()
+    }
+}
+
+impl Drop for MockServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+struct TestRoot {
+    folder: TempDir,
+    path: PathBuf,
+    gitconfig: PathBuf,
+    slice: String,
+}
+
+impl TestRoot {
+    fn new(server: &MockServer) -> Self {
+        let folder = tempfile::tempdir().expect("create root folder");
+        let path = folder.path().join("root");
+        let real = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        for name in ["config", "agents"] {
+            copy_folder(&real.join(name), &path.join(name));
+        }
+        let key = folder.path().join("key");
+        fs::write(&key, "sk-secret").expect("write key");
+        let number = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let slice = format!("aictest{}-{number}.slice", std::process::id());
+        fs::write(
+            path.join("config/local.toml"),
+            format!(
+                "slice = {}\n[providers.planet-express]\nbase_url = {}\napi_key_file = {}\n[web]\nport = 0\n",
+                toml_string(&slice),
+                toml_string(&server.url),
+                toml_string(key.to_str().expect("key path")),
+            ),
+        )
+        .expect("write local config");
+        let gitconfig = base::write_gitconfig(folder.path());
+        TestRoot {
+            folder,
+            path,
+            gitconfig,
+            slice,
+        }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn local(&self) -> PathBuf {
+        self.path.join("config/local.toml")
+    }
+
+    fn allow(&self, yes: bool) {
+        let text = fs::read_to_string(self.local()).expect("read local config");
+        let kept: Vec<&str> = text
+            .lines()
+            .filter(|line| !line.starts_with("fhnw_allowed = "))
+            .collect();
+        fs::write(
+            self.local(),
+            format!("fhnw_allowed = {yes}\n{}\n", kept.join("\n")),
+        )
+        .expect("write local config");
+    }
+}
+
+fn call(root: &TestRoot, args: &[&str]) -> (i32, String) {
+    let output = Command::new(BIN)
+        .args(args)
+        .env("AI_COUNCIL_ROOT", root.path())
+        .env("GIT_CONFIG_GLOBAL", &root.gitconfig)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("run ai-council");
+    (
+        output.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+    )
+}
+
+fn first_id(said: &str) -> String {
+    said.lines()
+        .next()
+        .unwrap_or("")
+        .split_whitespace()
+        .last()
+        .unwrap_or("")
+        .to_string()
+}
+
+fn two_words() -> (String, String) {
+    let mut words = WORDS.split_whitespace();
+    (
+        words.next().expect("first word").to_string(),
+        words.next().expect("second word").to_string(),
+    )
+}
+
+#[test]
+fn test_the_commands() {
+    if !documents_ready() {
+        return;
+    }
+    let opened = opened();
+    let server = MockServer::new();
+    let root = TestRoot::new(&server);
+    let file = opened.file.to_string_lossy().into_owned();
+    root.allow(false);
+    let (code, said) = call(&root, &["read", &file]);
+    assert_eq!(code, 0, "{said}");
+    assert!(said.contains("4 pages"), "{said}");
+    assert!(said.contains("2, 3"), "{said}");
+    assert!(said.contains("fhnw_allowed"), "{said}");
+    assert_eq!(server.count(), 0);
+    assert_eq!(
+        call(&root, &["find", "needle"]),
+        (1, "Nothing found.\n".to_string())
+    );
+    root.allow(true);
+    let (code, said) = call(&root, &["read", &file]);
+    assert_eq!(code, 0, "{said}");
+    assert!(said.contains("2 of them read by the OCR model"), "{said}");
+    assert_eq!(server.models(), vec!["glm-ocr", "glm-ocr"]);
+    let (code, said) = call(&root, &["find", "scanned", "needle"]);
+    assert_eq!(code, 0, "{said}");
+    assert!(
+        said.contains("it's a report.pdf, page 2 (read from a picture)"),
+        "{said}"
+    );
+    assert!(!said.contains('\x1b'), "{said:?}");
+    let id_ = first_id(&said);
+    let (_, all) = call(&root, &["documents", &id_]);
+    assert!(all.contains(WORDS), "{all}");
+    let (_, page_two) = call(&root, &["documents", &id_, "--page", "2"]);
+    assert!(!page_two.contains(WORDS), "{page_two}");
+    let (_, listed) = call(&root, &["documents"]);
+    assert!(listed.contains(&id_), "{listed}");
+    assert_eq!(call(&root, &["documents", &id_, "--remove"]).0, 0);
+    let (_, listed) = call(&root, &["documents"]);
+    assert!(!listed.contains(&id_), "{listed}");
+    assert_eq!(call(&root, &["documents", &id_]).0, 1);
+    assert!(opened.file.exists());
+}
+
+#[test]
+fn test_a_question() {
+    if !documents_ready() {
+        return;
+    }
+    let opened = opened();
+    let server = MockServer::new();
+    let root = TestRoot::new(&server);
+    let file = opened.file.to_string_lossy().into_owned();
+    assert_eq!(
+        call(&root, &["ask", "Where is the needle?"]),
+        (1, "Nothing in the library fits this question.\n".to_string())
+    );
+    assert_eq!(call(&root, &["read", &file]).0, 0);
+    server.clear();
+    root.allow(false);
+    let (code, said) = call(&root, &["ask", "Where is the needle?"]);
+    assert_eq!(code, 1, "{said}");
+    assert!(said.contains("Not asked: "), "{said}");
+    assert!(said.contains("fhnw_allowed"), "{said}");
+    assert_eq!(server.count(), 0);
+    root.allow(true);
+    let (code, said) = call(&root, &["ask", "Where", "is the needle?"]);
+    assert_eq!(code, 0, "{said}");
+    assert!(said.contains("It is  [31m there."), "{said}");
+    assert_eq!(server.models(), vec!["dsv41-flash"]);
+    assert_eq!(
+        said.matches("it's a report.pdf, page ").count(),
+        1,
+        "{said}"
+    );
+    assert!(said.contains("(read from a picture)"), "{said}");
+    let id_ = said
+        .split_whitespace()
+        .last()
+        .expect("document id")
+        .to_string();
+    assert_eq!(
+        call(&root, &["ask", "--document", &id_, "What is this?"]).0,
+        0
+    );
+    assert_eq!(
+        call(&root, &["ask", "--document", "missing", "What is this?"]).0,
+        1
+    );
+}
+
+#[test]
+fn test_a_job_with_documents() {
+    if !documents_ready() {
+        return;
+    }
+    let opened = opened();
+    let server = MockServer::new();
+    let root = TestRoot::new(&server);
+    let file = opened.file.to_string_lossy().into_owned();
+    assert_eq!(call(&root, &["read", &file]).0, 0);
+    let source = base::init_repo(&opened.folder.path().join("source"), &[]);
+    let source_text = source.to_string_lossy().into_owned();
+    let nowhere = opened.folder.path().join("nowhere");
+    let nowhere_text = nowhere.to_string_lossy().into_owned();
+    let (first, second) = two_words();
+    let (_, found) = call(&root, &["find", &first, &second]);
+    let id_ = first_id(&found);
+    let job = [
+        "run",
+        "--submit-only",
+        "--repo",
+        &source_text,
+        "--data",
+        "local_only",
+        "Do what it says",
+    ];
+    let with_doc = |document: &str, extra_repo: Option<&str>| {
+        let mut args: Vec<&str> = job.to_vec();
+        args.push("--document");
+        args.push(document);
+        if let Some(repo) = extra_repo {
+            args.push("--repo");
+            args.push(repo);
+        }
+        call(&root, &args)
+    };
+    root.allow(false);
+    assert_eq!(with_doc(&id_, None).0, 1, "nobody could read it");
+    root.allow(true);
+    assert_eq!(with_doc("missing", None).0, 1);
+    assert_eq!(with_doc(&id_, Some(&nowhere_text)).0, 1);
+    let artifacts = root.path().join("artifacts");
+    let nested = fs::read_dir(&artifacts)
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .filter(|entry| entry.path().is_dir())
+                .map(|entry| fs::read_dir(entry.path()).map(|inner| inner.count()).unwrap_or(0))
+                .sum::<usize>()
+        })
+        .unwrap_or(0);
+    assert_eq!(nested, 0);
+    let worktrees = fs::read_dir(root.path().join(".worktrees"))
+        .map(|entries| entries.count())
+        .unwrap_or(0);
+    assert_eq!(worktrees, 0);
+    let (code, said) = with_doc(&id_, None);
+    assert_eq!(code, 0, "{said}");
+    let mut handed = Vec::new();
+    for entry in fs::read_dir(&artifacts).expect("artifacts") {
+        let entry = entry.expect("artifact");
+        let documents = entry.path().join("documents");
+        if documents.is_dir() {
+            for file in fs::read_dir(documents).expect("documents") {
+                handed.push(file.expect("handed file").path());
+            }
+        }
+    }
+    assert_eq!(handed.len(), 1, "{handed:?}");
+    assert_eq!(
+        handed[0].file_name().expect("file name").to_string_lossy(),
+        "it-s-a-report.txt"
+    );
+    let text = fs::read_to_string(&handed[0]).expect("read handed document");
+    assert!(text.contains(WORDS), "{text}");
+}
+
+#[test]
+fn test_a_stopped_office_reads_nothing() {
+    if !documents_ready() {
+        return;
+    }
+    let opened = opened();
+    let server = MockServer::new();
+    let root = TestRoot::new(&server);
+    let file = opened.file.to_string_lossy().into_owned();
+    assert_eq!(call(&root, &["pause", "planet-express"]).0, 0);
+    let (code, said) = call(&root, &["read", &file]);
+    assert_eq!(code, 0, "{said}");
+    assert!(said.contains("planet-express is paused"), "{said}");
+    assert_eq!(server.count(), 0);
+    let (first, second) = two_words();
+    let (_, found) = call(&root, &["find", &first, &second]);
+    let id_ = first_id(&found);
+    let (_, asked) = call(
+        &root,
+        &["ask", "--document", &id_, "What about the words?"],
+    );
+    assert!(asked.contains("planet-express is paused"), "{asked}");
+    let _ = call(&root, &["stop"]);
+    assert_eq!(call(&root, &["read", &file]).0, 1);
+    assert_eq!(call(&root, &["ask", "What?"]).0, 1);
+    assert_eq!(server.count(), 0);
+}
+
+#[test]
+fn test_one_broken_file_does_not_stop_the_others() {
+    if !documents_ready() {
+        return;
+    }
+    let opened = opened();
+    let server = MockServer::new();
+    let root = TestRoot::new(&server);
+    let broken = opened.folder.path().join("broken.pdf");
+    fs::write(&broken, b"nothing").expect("write broken PDF");
+    let missing = opened.folder.path().join("missing.pdf");
+    let broken = broken.to_string_lossy().into_owned();
+    let missing = missing.to_string_lossy().into_owned();
+    let file = opened.file.to_string_lossy().into_owned();
+    let (code, said) = call(&root, &["read", &broken, &missing, &file]);
+    assert_eq!(code, 1, "{said}");
+    assert!(said.contains("broken.pdf cannot be read"), "{said}");
+    assert!(said.contains("missing.pdf"), "{said}");
+    assert!(said.contains("4 pages"), "{said}");
+}
+
+#[test]
+fn test_documents_never_go_to_an_external_provider() {
+    let external = MockServer::new();
+    let school = MockServer::new();
+    let root = TestRoot::new(&school);
+    let external_key = root.folder.path().join("external.key");
+    let school_key = root.folder.path().join("school.key");
+    fs::write(&external_key, "sk-external").expect("write external key");
+    fs::write(&school_key, "sk-school").expect("write school key");
+    let external_key_text = external_key.to_string_lossy().into_owned();
+    let school_key_text = school_key.to_string_lossy().into_owned();
+    fs::create_dir_all(root.path().join("state")).expect("create state folder");
+    let library = Library::new(root.path().join("state").join("documents.db"))
+        .expect("create document library");
+    library
+        .add(
+            "doc1",
+            "it's a report.pdf",
+            &[Entry {
+                number: 1,
+                source: Source::Native,
+                text: "The scanned needle is here.".to_string(),
+            }],
+        )
+        .expect("add document");
+    library.close().expect("close library");
+
+    let only_external = format!(
+        "slice = {}\nfhnw_allowed = true\n[providers.planet-express]\nenabled = false\n[providers.a]\nkind = \"claude\"\nreach = \"external\"\nenabled = true\nbase_url = {}\napi_key_file = {}\nmodels = [\"m\"]\n",
+        toml_string(&root.slice),
+        toml_string(&external.url),
+        toml_string(&external_key_text),
+    );
+    fs::write(root.local(), only_external).expect("write local config");
+    let (code, said) = call(&root, &["ask", "Where is the needle?"]);
+    assert_eq!(code, 1, "{said}");
+    assert!(
+        said.contains("no provider with a model is switched on"),
+        "{said}"
+    );
+    assert_eq!(external.count(), 0);
+    assert_eq!(school.count(), 0);
+
+    let with_school = format!(
+        "slice = {}\nfhnw_allowed = true\n[providers.planet-express]\nenabled = false\n[providers.a]\nkind = \"claude\"\nreach = \"external\"\nenabled = true\nbase_url = {}\napi_key_file = {}\nmodels = [\"m\"]\n[providers.b]\nkind = \"opencode\"\nreach = \"fhnw\"\nenabled = true\nbase_url = {}\napi_key_file = {}\nmodels = [\"m\"]\n",
+        toml_string(&root.slice),
+        toml_string(&external.url),
+        toml_string(&external_key_text),
+        toml_string(&school.url),
+        toml_string(&school_key_text),
+    );
+    fs::write(root.local(), with_school).expect("write local config");
+    let (code, said) = call(&root, &["ask", "Where is the needle?"]);
+    assert_eq!(code, 0, "{said}");
+    assert!(said.contains("It is  [31m there."), "{said}");
+    assert_eq!(external.count(), 0);
+    let asked = school.requests();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(
+        asked[0].authorization.as_deref(),
+        Some("Bearer sk-school")
+    );
+    assert_eq!(asked[0].body["model"], json!("m"));
+}
 
 fn fixture() -> Value {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
