@@ -22,6 +22,7 @@ pub mod references;
 pub mod remote;
 pub mod report;
 pub mod security;
+pub mod settings_io;
 pub mod skills;
 pub mod validation;
 pub mod web;
