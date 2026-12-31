@@ -3,6 +3,7 @@
 //! Pull requests: from the finished work of a job to the merge on GitHub.
 
 use std::borrow::Borrow;
+use std::cell::{Cell, RefCell};
 use std::ops::Deref;
 use std::path::Path;
 use std::rc::Rc;
@@ -587,11 +588,22 @@ pub struct PullRequests {
     pub workspaces: Rc<Workspaces>,
     pub github: Rc<dyn GitHubApi>,
     pub seniors: Rc<dyn Fn(&Job) -> Vec<AgentDef>>,
-    pub result: Rc<dyn Fn(&str) -> String>,
+    pub result: RefCell<Rc<dyn Fn(&str) -> String>>,
     /// Seconds, doubled with each failure (normally `RETRY`).
     pub retry: f64,
     /// Seconds (normally `LOOK_AT_PERSONS`).
     pub look_at_persons: f64,
+    /// Test seams to change the delays on an already shared office.
+    pub retry_override: Cell<Option<f64>>,
+    pub look_at_persons_override: Cell<Option<f64>>,
+    /// Test seams for things Python tests monkeypatch on other modules.
+    pub commits_hook: RefCell<Option<Rc<dyn Fn(&str, &str) -> Result<i64, GitError>>>>,
+    pub keys_before: RefCell<Option<Rc<dyn Fn()>>>,
+    pub shown_before: RefCell<Option<Rc<dyn Fn()>>>,
+    pub policies_hook: RefCell<Option<Rc<dyn Fn(&str) -> Vec<DataPolicy>>>>,
+    pub before_ask_senior: RefCell<Option<Rc<dyn Fn(&Job, &Pull, &str)>>>,
+    pub before_act_on_judgement: RefCell<Option<Rc<dyn Fn()>>>,
+    pub max_prompt: Cell<usize>,
 }
 
 impl Deref for PullRequests {
@@ -626,10 +638,62 @@ impl PullRequests {
             workspaces: workspaces.into(),
             github: Rc::new(github),
             seniors: Rc::new(seniors),
-            result: Rc::new(result),
+            result: RefCell::new(Rc::new(result)),
             retry: RETRY,
             look_at_persons: LOOK_AT_PERSONS,
+            retry_override: Cell::new(None),
+            look_at_persons_override: Cell::new(None),
+            commits_hook: RefCell::new(None),
+            keys_before: RefCell::new(None),
+            shown_before: RefCell::new(None),
+            policies_hook: RefCell::new(None),
+            before_ask_senior: RefCell::new(None),
+            before_act_on_judgement: RefCell::new(None),
+            max_prompt: Cell::new(prompts::MAX_PROMPT),
         }
+    }
+
+    pub fn from_rc(
+        settings: impl Into<Rc<Settings>>,
+        store: TaskStore,
+        decisions: Decisions,
+        workspaces: impl Into<Rc<Workspaces>>,
+        github: Rc<dyn GitHubApi>,
+        seniors: Rc<dyn Fn(&Job) -> Vec<AgentDef>>,
+        result: Rc<dyn Fn(&str) -> String>,
+    ) -> Self {
+        let mut made = Self::new(settings, store, decisions, workspaces, GitHub::default(), move |_| Vec::new(), |_| String::new());
+        made.github = github;
+        made.seniors = seniors;
+        made.result = RefCell::new(result);
+        made
+    }
+
+    pub fn set_result(&self, result: Rc<dyn Fn(&str) -> String>) {
+        *self.result.borrow_mut() = result;
+    }
+
+    pub fn set_retry(&self, seconds: f64) {
+        self.retry_override.set(Some(seconds));
+    }
+
+    pub fn set_look_at_persons(&self, seconds: f64) {
+        self.look_at_persons_override.set(Some(seconds));
+    }
+
+    fn retry_seconds(&self) -> f64 {
+        self.retry_override.get().unwrap_or(self.retry)
+    }
+
+    fn look_at_persons_seconds(&self) -> f64 {
+        self.look_at_persons_override
+            .get()
+            .unwrap_or(self.look_at_persons)
+    }
+
+    fn result_text(&self, task_id: &str) -> String {
+        let result = self.result.borrow().clone();
+        result(task_id)
     }
 
     pub fn with_office<G, O>(
@@ -735,7 +799,7 @@ impl PullRequests {
                     pull.note = format!("tries again: {why}");
                     pull.next_look = now()
                         + 900.0_f64.min(
-                            self.retry * 2_f64.powi(pull.failures as i32),
+                            self.retry_seconds() * 2_f64.powi(pull.failures as i32),
                         );
                     self.save(pull, None, "")
                 }
@@ -750,7 +814,7 @@ impl PullRequests {
 
     pub fn _ask_person(&self, pull: &mut Pull, why: &str) -> Result<(), PullError> {
         self.save(pull, Some(PullState::Person), why)?;
-        pull.next_look = now() + self.look_at_persons;
+        pull.next_look = now() + self.look_at_persons_seconds();
         self.save(pull, None, "")
     }
 
@@ -765,7 +829,12 @@ impl PullRequests {
             return Err(Overtaken.into());
         }
         let mut policies = vec![job.data_policy];
-        policies.extend(self.store.policies(&job.id)?);
+        let policy_hook = self.policies_hook.borrow().clone();
+        if let Some(hook) = policy_hook {
+            policies.extend(hook(&job.id));
+        } else {
+            policies.extend(self.store.policies(&job.id)?);
+        }
         if strictest(&policies) != DataPolicy::ExternalAllowed {
             return Err(NeedsPerson(
                 "a part of the work may not leave this computer or FHNW, so nothing is sent to GitHub"
@@ -795,7 +864,7 @@ impl PullRequests {
             PullState::Fixing => self._show_fixes(&job, pull).await,
             PullState::Merging => self._merge(&job, pull).await,
             PullState::Person => {
-                pull.next_look = now() + self.look_at_persons;
+                pull.next_look = now() + self.look_at_persons_seconds();
                 self.save(pull, None, "")?;
                 if pull.number.unwrap_or(0) != 0 {
                     match self._over(pull, None).await {
@@ -921,12 +990,11 @@ impl PullRequests {
     // -- opening --------------------------------------------------------------------------------------
 
     pub async fn _open(&self, job: &Job, pull: &mut Pull) -> Result<(), PullError> {
-        if self
-            .workspaces
-            .commits(&job.id, &job.base_commit)
-            .await?
-            <= 0
-        {
+        let commits = match self.commits_hook.borrow().clone() {
+            Some(hook) => hook(&job.id, &job.base_commit)?,
+            None => self.workspaces.commits(&job.id, &job.base_commit).await?,
+        };
+        if commits <= 0 {
             self.save(pull, Some(PullState::Closed), "nothing was changed")?;
             return Ok(());
         }
@@ -1029,6 +1097,9 @@ impl PullRequests {
     ) -> Result<(), PullError> {
         let source = Path::new(&job.source_repo);
         let head = self.workspaces.head(&job.id, None).await?;
+        if let Some(hook) = self.keys_before.borrow().clone() {
+            hook();
+        }
         let keys = self
             .workspaces
             .keys(&job.id, &job.base_commit, &head)
@@ -1175,6 +1246,9 @@ impl PullRequests {
         pull: &mut Pull,
         note: &str,
     ) -> Result<(), PullError> {
+        if let Some(hook) = self.before_ask_senior.borrow().clone() {
+            hook(job, pull, note);
+        }
         let seniors = (self.seniors)(job);
         if seniors.is_empty() {
             return Err(NeedsPerson(
@@ -1294,7 +1368,7 @@ impl PullRequests {
         let schema = forms::SCHEMAS
             .get(&TaskKind::Judge)
             .expect("judge schema");
-        prompts::judge(
+        prompts::judge_limit(
             agent,
             pull,
             &job.objective,
@@ -1305,12 +1379,16 @@ impl PullRequests {
             written,
             &earlier,
             reason,
+            self.max_prompt.get(),
         )
         .map_err(Into::into)
     }
 
     /// What the senior agent has to judge: everything, or what is new since the last decision.
     pub async fn _shown(&self, job: &Job, pull: &Pull) -> Result<Shown, PullError> {
+        if let Some(hook) = self.shown_before.borrow().clone() {
+            hook();
+        }
         let older = if !pull.judged.is_empty() {
             pull.judged.as_str()
         } else {
@@ -1356,7 +1434,7 @@ impl PullRequests {
             )
             .into());
         };
-        let text = (self.result)(&last.id);
+        let text = self.result_text(&last.id);
         let found = match forms::read_judgement(&_answer(&text), None) {
             Ok(found) => found,
             Err(FormError(_)) => {
@@ -1381,9 +1459,12 @@ impl PullRequests {
         job: &Job,
         pull: &mut Pull,
     ) -> Result<(), PullError> {
+        if let Some(hook) = self.before_act_on_judgement.borrow().clone() {
+            hook();
+        }
         let task = self._ended(pull)?;
         self._look(job, pull, &[]).await?;
-        let text = (self.result)(&task.id);
+        let text = self.result_text(&task.id);
         let found = match self.read(&job.id, &_answer(&text)) {
             Ok(found) => found,
             Err(PullError::Form(error)) => {

@@ -105,7 +105,7 @@ use crate::models::{
 use crate::orchestrator::forms::FormError;
 use crate::orchestrator::prompts::{self, Incomplete};
 use crate::orchestrator::providers::{ProviderStatus, Providers};
-use crate::orchestrator::pull_requests::{PullError, PullOffice, PullRequests};
+use crate::orchestrator::pull_requests::{GitHubApi, PullError, PullOffice, PullRequests};
 use crate::orchestrator::states;
 use crate::orchestrator::store::{StoreError, TaskFields, TaskStore, MAX_REASON};
 use crate::orchestrator::tidy::TidyError;
@@ -402,6 +402,20 @@ impl Orchestrator {
     where
         F: FnOnce(&Orchestrator) -> AdapterMap,
     {
+        Self::new_with_github(settings, db, max_file_size, searched, None, make_adapters)
+    }
+
+    pub fn new_with_github<F>(
+        settings: Rc<Settings>,
+        db: Rc<Database>,
+        max_file_size: Option<i64>,
+        searched: Option<i64>,
+        github: Option<Rc<dyn GitHubApi>>,
+        make_adapters: F,
+    ) -> Rc<Orchestrator>
+    where
+        F: FnOnce(&Orchestrator) -> AdapterMap,
+    {
         for folder in [
             settings.run_dir(),
             settings.homes(),
@@ -487,7 +501,7 @@ impl Orchestrator {
                 String::new()
             }
         };
-        let pulls = PullRequests::new(
+        let mut pulls = PullRequests::new(
             Rc::clone(&settings),
             TaskStore::new(Rc::clone(&db)),
             Decisions::new(Rc::clone(&db), TaskStore::new(Rc::clone(&db))),
@@ -496,6 +510,9 @@ impl Orchestrator {
             seniors,
             result,
         );
+        if let Some(github) = github {
+            pulls.github = github;
+        }
 
         let office = Rc::new(Orchestrator {
             settings,
