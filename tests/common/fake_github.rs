@@ -1,7 +1,8 @@
 //! GitHub as a folder and an object that remembers what it was asked, for the tests of pull requests.
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::rc::Rc;
 use std::env;
 use std::fs;
 use std::future::Future;
@@ -15,6 +16,8 @@ use tempfile::TempDir;
 
 use crate::common::base;
 use ai_council::orchestrator::pull_requests::GitHubApi;
+use ai_council::models::TaskKind;
+use crate::common::fake_office::{behave, start, write, Answer, Behave, FakeTurn, StartOptions, TestOffice, TestSettings};
 
 #[allow(unused_imports)]
 pub use ai_council::models::PullState as P;
@@ -139,6 +142,10 @@ pub struct Hub {
     pub effort: RefCell<Option<String>>,
     pub files: RefCell<Vec<String>>,
     pub authors: RefCell<BTreeSet<String>>,
+    pub before: RefCell<HashMap<String, Rc<dyn Fn(&Hub)>>>,
+    pub after: RefCell<HashMap<String, Rc<dyn Fn(&Hub)>>>,
+    pub after_look: RefCell<Option<Rc<dyn Fn(PullRequest) -> PullRequest>>>,
+    pub request_copilot_override: RefCell<Option<Rc<dyn Fn(&Hub) -> Result<(), GitHubError>>>>,
 }
 
 impl Hub {
@@ -157,6 +164,40 @@ impl Hub {
             effort: RefCell::new(None),
             files: RefCell::new(Vec::new()),
             authors: RefCell::new(BTreeSet::new()),
+            before: RefCell::new(HashMap::new()),
+            after: RefCell::new(HashMap::new()),
+            after_look: RefCell::new(None),
+            request_copilot_override: RefCell::new(None),
+        }
+    }
+
+    pub fn on_before(&self, name: &str, hook: Rc<dyn Fn(&Hub)>) {
+        self.before.borrow_mut().insert(name.to_string(), hook);
+    }
+
+    pub fn on_after(&self, name: &str, hook: Rc<dyn Fn(&Hub)>) {
+        self.after.borrow_mut().insert(name.to_string(), hook);
+    }
+
+    pub fn set_after_look(&self, hook: Option<Rc<dyn Fn(PullRequest) -> PullRequest>>) {
+        *self.after_look.borrow_mut() = hook;
+    }
+
+    pub fn set_request_copilot_override(&self, hook: Option<Rc<dyn Fn(&Hub) -> Result<(), GitHubError>>>) {
+        *self.request_copilot_override.borrow_mut() = hook;
+    }
+
+    fn call_before(&self, name: &str) {
+        let hook = self.before.borrow().get(name).cloned();
+        if let Some(hook) = hook {
+            hook(self);
+        }
+    }
+
+    fn call_after(&self, name: &str) {
+        let hook = self.after.borrow().get(name).cloned();
+        if let Some(hook) = hook {
+            hook(self);
         }
     }
 
@@ -230,6 +271,24 @@ impl Hub {
         self.pull.borrow().clone()
     }
 
+    pub fn set_pull(&self, pull: Option<FakePull>) {
+        *self.pull.borrow_mut() = pull;
+    }
+
+    pub fn update_pull(&self, change: impl FnOnce(&mut FakePull)) {
+        if let Some(pull) = self.pull.borrow_mut().as_mut() {
+            change(pull);
+        }
+    }
+
+    pub fn set_trouble(&self, name: &str, errors: Vec<GitHubError>) {
+        self.trouble.borrow_mut().insert(name.to_string(), errors);
+    }
+
+    pub fn set_review(&self, review: Option<Review>) {
+        *self.review.borrow_mut() = review;
+    }
+
     fn look_inner(&self, number: i64) -> PullRequest {
         let pull = self.pull.borrow();
         let p = pull.as_ref().expect("no pull request");
@@ -256,6 +315,7 @@ impl Hub {
 #[async_trait::async_trait(?Send)]
 impl GitHubApi for Hub {
     async fn find(&self, repo: &str, branch: &str) -> Result<Option<PullRequest>, GitHubError> {
+        self.call_before("find");
         self.record("find")?;
         assert_eq!(repo, REPO);
         let matches = self
@@ -264,8 +324,14 @@ impl GitHubApi for Hub {
             .as_ref()
             .is_some_and(|pull| pull.branch == branch);
         if matches {
-            Ok(Some(self.look_inner(1)))
+            let mut found = self.look_inner(1);
+            if let Some(transform) = self.after_look.borrow().clone() {
+                found = transform(found);
+            }
+            self.call_after("find");
+            Ok(Some(found))
         } else {
+            self.call_after("find");
             Ok(None)
         }
     }
@@ -278,6 +344,7 @@ impl GitHubApi for Hub {
         title: &str,
         body: &str,
     ) -> Result<PullRequest, GitHubError> {
+        self.call_before("open");
         self.record("open")?;
         assert_eq!(repo, REPO);
         assert!(!self.tip(branch).is_empty());
@@ -298,13 +365,21 @@ impl GitHubApi for Hub {
             merged: false,
             ..Default::default()
         });
-        Ok(self.look_inner(1))
+        let found = self.look_inner(1);
+        self.call_after("open");
+        Ok(found)
     }
 
     async fn look(&self, repo: &str, number: i64) -> Result<PullRequest, GitHubError> {
+        self.call_before("look");
         self.record("look")?;
         assert_eq!(repo, REPO);
-        Ok(self.look_inner(number))
+        let mut found = self.look_inner(number);
+        if let Some(transform) = self.after_look.borrow().clone() {
+            found = transform(found);
+        }
+        self.call_after("look");
+        Ok(found)
     }
 
     async fn request_copilot(
@@ -313,10 +388,15 @@ impl GitHubApi for Hub {
         _number: i64,
         effort: Option<&str>,
     ) -> Result<(), GitHubError> {
+        self.call_before("request_copilot");
         self.record("request_copilot")?;
         assert_eq!(repo, REPO);
+        if let Some(hook) = self.request_copilot_override.borrow().clone() {
+            return hook(self);
+        }
         *self.effort.borrow_mut() = effort.map(str::to_string);
         *self.review.borrow_mut() = self.answer.borrow().clone();
+        self.call_after("request_copilot");
         Ok(())
     }
 
@@ -325,9 +405,12 @@ impl GitHubApi for Hub {
         repo: &str,
         _number: i64,
     ) -> Result<Option<Review>, GitHubError> {
+        self.call_before("copilot_review");
         self.record("copilot_review")?;
         assert_eq!(repo, REPO);
-        Ok(self.review.borrow().clone())
+        let found = self.review.borrow().clone();
+        self.call_after("copilot_review");
+        Ok(found)
     }
 
     async fn objections(&self, repo: &str, _number: i64) -> Result<Vec<String>, GitHubError> {
@@ -340,6 +423,7 @@ impl GitHubApi for Hub {
         repo: &str,
         commit: &str,
     ) -> Result<(Checks, Vec<String>), GitHubError> {
+        self.call_before("checks");
         assert_eq!(repo, REPO);
         let branch = self
             .pull
@@ -349,13 +433,17 @@ impl GitHubApi for Hub {
             .branch
             .clone();
         assert_eq!(commit, self.tip(&branch));
-        Ok(self.state.borrow().clone())
+        let found = self.state.borrow().clone();
+        self.call_after("checks");
+        Ok(found)
     }
 
     async fn comment(&self, repo: &str, _number: i64, text: &str) -> Result<(), GitHubError> {
+        self.call_before("comment");
         self.record("comment")?;
         assert_eq!(repo, REPO);
         self.said.borrow_mut().push(text.to_string());
+        self.call_after("comment");
         Ok(())
     }
 
@@ -366,6 +454,7 @@ impl GitHubApi for Hub {
         head: &str,
         message: &str,
     ) -> Result<(), GitHubError> {
+        self.call_before("merge");
         self.record("merge")?;
         assert_eq!(repo, REPO);
         let branch = self
@@ -393,6 +482,8 @@ impl GitHubApi for Hub {
         p.merged = true;
         p.message = Some(message.to_string());
         p.sha = Some(head.to_string());
+        drop(pull);
+        self.call_after("merge");
         Ok(())
     }
 
@@ -460,4 +551,113 @@ pub fn approve(reason: &str) -> String {
 /// A helper for code that wants an immediately ready future.
 pub fn ready<T>(value: T) -> impl Future<Output = T> {
     async move { value }
+}
+
+/// The kind of office the pull request tests use, with a scripted senior and fake GitHub.
+pub struct OfficeSpec {
+    pub judgments: Vec<String>,
+    pub behave: Option<Behave>,
+    pub copilot: bool,
+    pub tasks: Vec<(String, serde_json::Value)>,
+}
+
+impl OfficeSpec {
+    pub fn new(judgments: Vec<String>) -> Self {
+        Self {
+            judgments,
+            behave: None,
+            copilot: false,
+            tasks: Vec::new(),
+        }
+    }
+    pub fn copilot(mut self, copilot: bool) -> Self { self.copilot = copilot; self }
+    pub fn behave(mut self, behave: Behave) -> Self { self.behave = Some(behave); self }
+    pub fn task(mut self, key: impl Into<String>, value: serde_json::Value) -> Self {
+        self.tasks.push((key.into(), value));
+        self
+    }
+}
+
+pub async fn office(
+    settings: &mut TestSettings,
+    source: &Path,
+    shared: &Path,
+    spec: OfficeSpec,
+) -> Rc<TestOffice> {
+    settings.github.look_every = 0.05;
+    settings.github.checks_appear_within = 0.2;
+    let hub = Rc::new(Hub::new(shared));
+    let left = Rc::new(RefCell::new(VecDeque::from(spec.judgments)));
+    let custom = spec.behave;
+    let script = behave(move |turn, office| {
+        let left = Rc::clone(&left);
+        let custom = custom.clone();
+        async move {
+            match turn.task.contract.kind {
+                TaskKind::Review => return Ok(Answer::from(APPROVE)),
+                TaskKind::Judge => {
+                    let text = left
+                        .borrow_mut()
+                        .pop_front()
+                        .expect("no judgement left for the senior agent");
+                    return Ok(Answer::from(text));
+                }
+                _ => {}
+            }
+            if let Some(custom) = custom {
+                return custom(turn, office).await;
+            }
+            let first = turn
+                .task
+                .contract
+                .objective
+                .split_whitespace()
+                .next()
+                .unwrap_or("work")
+                .to_lowercase();
+            write(&turn, &format!("{first}.py"), "x\n");
+            Ok(Answer::from(""))
+        }
+    });
+    let mut options = StartOptions::new()
+        .github(true)
+        .copilot(spec.copilot)
+        .hub(Rc::clone(&hub));
+    if spec.tasks.is_empty() {
+        options = options.task(
+            "a",
+            json!({"objective": "Add codes", "risk": "medium"}),
+        );
+    } else {
+        for (key, value) in spec.tasks {
+            options = options.task(key, value);
+        }
+    }
+    let found = start(settings, source, script, options).await;
+    let origin = ai_council::remote::origin(source)
+        .await
+        .expect("origin of source");
+    found.pulls.add(&found.job.id, origin).expect("add pull");
+    found
+}
+
+pub fn judged(office: &TestOffice) -> Vec<FakeTurn> {
+    let mut found: Vec<_> = office
+        .fakes
+        .values()
+        .flat_map(|fake| {
+            fake.turns()
+                .iter()
+                .filter(|turn| turn.task.contract.kind == TaskKind::Judge)
+                .cloned()
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    found.sort_by(|a, b| {
+        a.task
+            .created_at
+            .partial_cmp(&b.task.created_at)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    found
 }

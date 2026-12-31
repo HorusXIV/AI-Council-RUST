@@ -2,9 +2,11 @@
 //!
 //! The person's repository on GitHub, reached with their own git settings and login.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt;
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -12,6 +14,37 @@ use serde::{Deserialize, Serialize};
 
 use crate::compat;
 use crate::workspace::{GitError, SourceError, WorkspaceError, as_person};
+
+
+/// Test hooks that wrap the git functions, like monkeypatching `remote` in the Python tests.
+#[derive(Default, Clone)]
+pub struct RemoteHooks {
+    pub tip_before: Option<Rc<dyn Fn()>>,
+    pub push_before: Option<Rc<dyn Fn()>>,
+    pub push_after: Option<Rc<dyn Fn()>>,
+    pub delete_before: Option<Rc<dyn Fn()>>,
+    pub delete_after: Option<Rc<dyn Fn()>>,
+    pub address_after: Option<Rc<dyn Fn()>>,
+}
+
+thread_local! {
+    static HOOKS: RefCell<RemoteHooks> = RefCell::new(RemoteHooks::default());
+}
+
+pub fn set_hooks(hooks: RemoteHooks) {
+    HOOKS.with(|cell| *cell.borrow_mut() = hooks);
+}
+
+pub fn clear_hooks() {
+    HOOKS.with(|cell| *cell.borrow_mut() = RemoteHooks::default());
+}
+
+fn hook<F: FnOnce(&RemoteHooks) -> Option<Rc<dyn Fn()>>>(pick: F) {
+    let found = HOOKS.with(|cell| pick(&cell.borrow()).clone());
+    if let Some(callback) = found {
+        callback();
+    }
+}
 
 static GITHUB_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -135,6 +168,7 @@ async fn _address(source: &Path) -> Result<(String, String), WorkspaceError> {
             .into());
         }
     }
+    hook(|hooks| hooks.address_after.clone());
     Ok((address, repository))
 }
 
@@ -176,6 +210,7 @@ pub async fn tip(
     repository: &str,
     branch: &str,
 ) -> Result<String, WorkspaceError> {
+    hook(|hooks| hooks.tip_before.clone());
     let ref_ = format!("refs/heads/{branch}");
     let address = _checked(source, repository).await?;
     let lines = as_person(
@@ -208,6 +243,7 @@ pub async fn push<E>(
     before: &str,
     check: impl FnOnce() -> Result<(), E>,
 ) -> Result<(), RemoteError<E>> {
+    hook(|hooks| hooks.push_before.clone());
     let address = _checked(source, repository).await?;
     let ref_ = format!("refs/heads/{branch}");
     check().map_err(RemoteError::Check)?;
@@ -233,6 +269,7 @@ pub async fn push<E>(
         Some(&env),
     )
     .await?;
+    hook(|hooks| hooks.push_after.clone());
     Ok(())
 }
 
@@ -244,6 +281,7 @@ pub async fn delete<E>(
     commit: &str,
     check: impl FnOnce() -> Result<(), E>,
 ) -> Result<(), RemoteError<E>> {
+    hook(|hooks| hooks.delete_before.clone());
     let address = _checked(source, repository).await?;
     let ref_ = format!("refs/heads/{branch}");
     check().map_err(RemoteError::Check)?;
@@ -265,5 +303,6 @@ pub async fn delete<E>(
         None,
     )
     .await?;
+    hook(|hooks| hooks.delete_after.clone());
     Ok(())
 }
