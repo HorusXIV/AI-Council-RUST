@@ -21,8 +21,12 @@ The first two real answers on 2026-12-29, from Neon and Helium, were right, but 
 them. Signs that it cannot: the first request had 819 tokens, far too few to describe 60 tools, and the model could not
 even call the tool with which it should hand in its answer. That is no proof, but the owner decided on the same day that
 it is enough. So for Gemini the list does not count, only what was used: one step with a tool, another agent than ours
-or another mode than "strict", and the answer is thrown away and Gemini paused. This notices a tool afterwards; before
-that stand the agent without tools, the rules that forbid each kind, and the box, which shows no files of the person.
+or another mode than "strict", and the answer is thrown away and Gemini paused. One narrow fail-closed exception is
+allowed for `agy`'s hardcoded read-only `manage_task` built-in when `tool_name` and `tool_info.name` are both
+`manage_task`, `parameters` is strictly `{"Action": "list"}`, `subagent_info` is absent, and `output` is absent or
+`"No background tasks are currently running."`; every other tool or near-miss still pauses the provider. This notices a
+tool afterwards; before that stand the agent without tools, the rules that forbid each kind, and the box, which shows
+no files of the person.
 The third answer, again from Neon, was accepted: a correct review in 16 seconds with one request and no tool.
 
 **A login of its own.** The office logs in once for itself with each (`ai-council login claude`) and keeps that in
@@ -30,11 +34,16 @@ The third answer, again from Neon, was accepted: a correct review in 16 seconds 
 not shown. Showing only the file with the login does not work: both programs save a renewed login as a new file in place
 of the old one (tested on 2026-12-29 with dummy logins), which fails for a single shared file, and then the old login
 may not be valid any more. With two logins the office and the person also never renew the same one at the same moment.
+Optional `antigravity-3p` (`allowance_prefix = "3p"`) shares `state/logins/antigravity/` with `antigravity`
+(`allowance_prefix = "gemini"`) under a per-program lock so the two never mutate the same login directory concurrently
+while keeping their quota buckets separate.
 
 **How it is kept.** After each call the office looks at what the program reported. If it offered or used any tool (Gemini: used), or
 does not say clearly which it offered, the answer is thrown away and the provider is paused until a person resumes it;
 also if the call broke off. File quotes never follow links, never show files that can hold secrets, and cannot be ended
-by their content. An answer cannot give a task more than the person allowed: plans with wider paths are sent back, only
+by their content. Requested files are quoted up to a 300 KB budget (project files before references and skills); if the
+budget is already full the follow-up asks for a final answer immediately, and answers flattened at top level are
+accepted only when no raw `need_files` request remains. An answer cannot give a task more than the person allowed: plans with wider paths are sent back, only
 the person can name files that decide how tests run, and risk can only go up. No prompt contains a key: keys are cut out
 of changes, output, messages and file names before anything is shortened, and once more from the whole text right before
 it is sent. Of a change, whole files decide, before and after it: a file that holds a key anywhere, or is no text, is
@@ -48,8 +57,9 @@ Antigravity have to say how much is left, and Claude that its login is a subscri
 no call, and at 95 % of an allowance neither. One gap remains: Claude says how much is left only in answers. If what is
 known is old, one call can go beyond the limit, and costs extra if the person has allowed extra usage in the account.
 Its answer is not taken, and nothing more is sent until the limit is reset, or if Claude does not say when that is,
-until a person resumes it. The budget of the task (requests, tokens) holds for these calls as well. Each provider has at
-most 25 turns in 24 hours (`max_per_day`) and one at a time.
+until a person resumes it. The budget of the task (requests, tokens) holds for these calls as well. Each subscription
+runs one turn at a time and stops once any reported quota window reaches `max_usage` (default 90%, hard cap 95%), with
+an optional `max_per_day` turn cap if desired.
 
 **Consequence.** Premium agents cannot run anything or explore on their own, so what they claim is never "observed". The
 work that needs hands stays with the juniors. If no premium agent may see a project, a junior explorer plans, and risky
