@@ -195,8 +195,17 @@ impl Terminal {
         let interactive = self.state.borrow().interactive;
         let raw = if interactive {
             let mut line = String::new();
-            let _ = io::stdin().read_line(&mut line);
-            line.trim_end_matches(['\n', '\r']).to_string()
+            match io::stdin().read_line(&mut line) {
+                Ok(0) => {
+                    eprintln!("EOFError: EOF when reading a line");
+                    std::process::exit(1);
+                }
+                Ok(_) => line.trim_end_matches(['\n', '\r']).to_string(),
+                Err(error) => {
+                    eprintln!("{error}");
+                    std::process::exit(1);
+                }
+            }
         } else {
             self.emit("\n");
             let mut state = self.state.borrow_mut();
