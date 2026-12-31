@@ -1,0 +1,3 @@
+- Enforce invariants with smart constructors and types rather than partial functions (`head`, `fromJust`, `error`).
+- Manage resources with `bracket` and avoid lazy I/O leaks on handles or files.
+- Test round-trip properties and real integration boundaries alongside pure unit tests.
