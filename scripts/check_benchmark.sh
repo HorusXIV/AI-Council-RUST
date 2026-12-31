@@ -6,16 +6,23 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=$(dirname "$here")
 tasks="$root/benchmark/tasks"
 
-if ! command -v python3 >/dev/null 2>&1; then
-    echo "skipped: python3 is not installed" >&2
-    exit 0
-fi
-if ! python3 -m pytest --version >/dev/null 2>&1; then
-    echo "skipped: pytest is not installed" >&2
+python=
+for candidate in python3 python; do
+    if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -m pytest --version >/dev/null 2>&1; then
+        python=$candidate
+        break
+    fi
+done
+if [ -z "$python" ]; then
+    if command -v python3 >/dev/null 2>&1 || command -v python >/dev/null 2>&1; then
+        echo "skipped: pytest is not installed" >&2
+    else
+        echo "skipped: Python is not installed" >&2
+    fi
     exit 0
 fi
 
-python3 - "$tasks" "$@" <<'PY'
+"$python" - "$tasks" "$@" <<'PY'
 """Checks the benchmark tasks: the hidden tests have to fail before the solution and pass with it."""
 
 import os

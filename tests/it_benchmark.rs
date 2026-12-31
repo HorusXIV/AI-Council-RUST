@@ -14,10 +14,9 @@ use std::time::Duration;
 use ai_council::adapters::base::{Adapter, Turn};
 use ai_council::benchmark::results::read;
 use ai_council::benchmark::runner::{
-    Benchmark, BenchmarkOptions, Interrupted, Setup, judge, own_python, SETUPS,
+    Benchmark, BenchmarkOptions, Setup, judge, own_python, SETUPS,
 };
 use ai_council::benchmark::tasks::{BenchTask, load};
-use ai_council::config::Settings;
 use ai_council::models::{Gauge, Outcome, Role, TaskKind, TurnResult, Usage};
 use ai_council::orchestrator::office::{AdapterFactory, AdapterMap, Orchestrator};
 use async_trait::async_trait;
@@ -256,7 +255,7 @@ fn bench_with(
     };
     options(&mut settings_options);
     let mut benchmark = Benchmark::new(
-        &settings.settings,
+        settings,
         chosen,
         tmp.join("out").join("results.jsonl"),
         say,
@@ -346,6 +345,7 @@ async fn test_a_task_is_solved_and_not_done_again() {
             );
             let benchmark = &made.benchmark;
             benchmark.run(&[task.clone()], 1, 4).await.unwrap();
+            assert!(!made.said.borrow().is_empty());
             let results = read(&benchmark.file).unwrap();
             let mut pairs: Vec<_> = results
                 .iter()
@@ -655,9 +655,3 @@ async fn test_the_judge_uses_the_tests_of_the_task() {
         .ends_with("pass\n"));
 }
 
-// Keep the unused import warning away when no test reaches it.
-#[allow(dead_code)]
-fn _interrupted_type(_: Interrupted) {}
-
-#[allow(dead_code)]
-fn _settings_type(_: &Settings) {}

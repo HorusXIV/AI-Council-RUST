@@ -110,6 +110,19 @@ pub struct Setup {
     pub plan: bool,
 }
 
+impl Default for Setup {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            about: String::new(),
+            mode: Mode::default(),
+            attempts: 3,
+            together: true,
+            plan: false,
+        }
+    }
+}
+
 impl Setup {
     pub fn new(name: impl Into<String>, about: impl Into<String>, mode: Mode) -> Self {
         Self {
@@ -143,7 +156,8 @@ impl Setup {
 }
 
 /// Like `_mode` in the reference: low and medium need `review`, high always needs a premium review.
-pub fn mode(review: ReviewNeed, advice: bool) -> Mode {
+pub fn mode(review: ReviewNeed, advice: impl Into<Option<bool>>) -> Mode {
+    let advice = advice.into().unwrap_or(false);
     Mode {
         low: review,
         medium: review,
@@ -191,7 +205,13 @@ pub static SETUPS: LazyLock<OrderedMap<Setup>> = LazyLock::new(|| {
     found
 });
 
-pub fn graph(task: &BenchTask, setup: &Setup) -> TaskGraph {
+pub fn graph<T, S>(task: T, setup: S) -> TaskGraph
+where
+    T: Borrow<BenchTask>,
+    S: Borrow<Setup>,
+{
+    let task = task.borrow();
+    let setup = setup.borrow();
     let budget = Budget::default();
     let contract = TaskContract {
         objective: task.objective.clone(),
@@ -396,46 +416,21 @@ pub struct Benchmark {
     pub look_every: f64,
 }
 
-/// Anything that points at the settings of a person, such as `&settings`, an `Rc<Settings>`, or a test wrapper.
-pub trait SettingsRef {
-    fn as_settings(&self) -> &Settings;
-}
-
-impl SettingsRef for Settings {
-    fn as_settings(&self) -> &Settings {
-        self
-    }
-}
-
-impl<T: std::ops::Deref<Target = Settings> + ?Sized> SettingsRef for T {
-    fn as_settings(&self) -> &Settings {
-        self
-    }
-}
-
-impl<T: std::ops::Deref<Target = Settings> + ?Sized> SettingsRef for &T {
-    fn as_settings(&self) -> &Settings {
-        &**self
-    }
-}
-
 impl Benchmark {
-    pub fn new<S, I>(
-        settings: S,
+    pub fn new<I>(
+        settings: &Settings,
         setups: I,
         file: impl Into<PathBuf>,
         say: Say,
         options: BenchmarkOptions,
     ) -> Self
     where
-        S: SettingsRef,
         I: IntoIterator,
         I::Item: Borrow<Setup>,
     {
-        let original = settings.as_settings();
         let setups: Vec<Setup> = setups.into_iter().map(|setup| setup.borrow().clone()).collect();
-        let own = own_office(original, &setups);
-        let logins = original.root.join("state").join("logins");
+        let own = own_office(settings, &setups);
+        let logins = settings.root.join("state").join("logins");
         let work = own.root.join("work");
         let tools = options
             .tools
@@ -540,7 +535,7 @@ impl Benchmark {
                 let result = tokio::select! {
                     biased;
                     _ = worker_cancel.cancelled() => return Ok(()),
-                    result = bench.work(&office, &task, &setup, n, &worker_cancel) => result,
+                    result = bench.work(&office, &task, &setup, n) => result,
                 };
                 drop(permit);
                 let result = result?;
@@ -592,7 +587,7 @@ impl Benchmark {
     }
 
     /// Remove what a run that was interrupted has left. The results are elsewhere.
-    fn start_empty(&self) -> Result<(), RunnerError> {
+    pub fn start_empty(&self) -> Result<(), RunnerError> {
         remove_ignore(&self.settings.worktrees());
         remove_ignore(&self.settings.root.join("state"));
         let logins = self.settings.root.join("state").join("logins");
@@ -605,13 +600,12 @@ impl Benchmark {
         Ok(())
     }
 
-    async fn work(
+    pub async fn work(
         &self,
         office: &Rc<Orchestrator>,
         task: &BenchTask,
         setup: &Setup,
         n: i64,
-        cancel: &CancellationToken,
     ) -> Result<BenchResult, RunnerError> {
         let mut job = job_from(
             &task.name,
@@ -627,13 +621,13 @@ impl Benchmark {
         let folder = tempfile::Builder::new().tempdir_in(&self.work)?;
         let source = project(task, &folder.path().join("project")).await?;
         job.base_commit = office.workspaces.create(&job.id, &source).await?;
+        drop(folder);
         let job_id = job.id.clone();
         office.db.tx(|| -> Result<(), RunnerError> {
             office.store.create_job(job)?;
             office.store.submit(&job_id, &graph(task, setup))?;
             Ok(())
         })?;
-        drop(folder);
         office.wake();
         let mut solved = false;
         let mut detail = self.end(office, &job_id).await?;
@@ -647,7 +641,6 @@ impl Benchmark {
                 .store
                 .cancel_job(&job_id, "the benchmark goes on without it")?;
         }
-        let _ = cancel;
         let measured_at = now();
         let metrics = metrics::job_metrics(&office.db, &self.settings, &job_id, measured_at)?;
         let used: Vec<_> = metrics.used.values().collect();
@@ -685,7 +678,7 @@ impl Benchmark {
     }
 
     /// Wait until nothing more happens to the job without a person. Returns why it is not finished, or "".
-    async fn end(&self, office: &Rc<Orchestrator>, job_id: &str) -> Result<String, RunnerError> {
+    pub async fn end(&self, office: &Rc<Orchestrator>, job_id: &str) -> Result<String, RunnerError> {
         let started = now();
         let mut quiet = 0;
         while quiet < 3 {
