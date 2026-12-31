@@ -26,8 +26,9 @@ widen a contract or a permission. A message never changes a contract, a state or
    dispatch, move pull requests and finish jobs.
 3. `store.advance` moves tasks when dependencies complete or a deadline passes. `store.dispatchable` lists `READY`
    tasks of active jobs.
-4. `office._dispatch` picks an agent after checking computer load, data policy, provider availability and turns already
-   running for that provider. `store.claim` sets `RUNNING`, writes an attempt and sets a lease.
+4. `dispatch` in `orchestrator/office/run.rs` picks an agent after checking computer load, data policy, provider
+   availability and turns already running for that provider. `store.claim` sets `RUNNING`, writes an attempt and sets
+   a lease.
 5. `workspace.rs` gives the attempt a worktree on the task branch. It creates the branch from integration on first use
    and refreshes it later if integration moved. The turn runs through an adapter (`adapters/base.rs`) with a prompt,
    the workspace, a private home folder and the office socket.
@@ -39,25 +40,25 @@ widen a contract or a permission. A message never changes a contract, a state or
    verdict messages the author and retries the task. In automatic mode a peer may send a change back once; if it asks
    again, a senior agent decides. Also in automatic mode, a review that cannot happen falls back to a peer and finally
    to the checks, which have passed; in other modes a person decides.
-8. `office._merge` merges the validated commit with integration in a scratch checkout (`workspace.try_merge`). A
-   conflict or oversized file sends the task back. If integration contains untested work, `gate.check` reruns checks on
-   the merge result. `workspace.advance` moves the branch with a compare-and-swap.
+8. `merge` in `orchestrator/office/followup.rs` merges the validated commit with integration in a scratch checkout
+   (`workspace.try_merge`). A conflict or oversized file sends the task back. If integration contains untested work,
+   `gate.check` reruns checks on the merge result. `workspace.advance` moves the branch with a compare-and-swap.
    See [decision 5](adr/0005-merge-before-moving.md).
 9. `workspace.deliver` adds the result to the person's repository as one new branch. With `--github`,
    `orchestrator/pull_requests.rs` creates a pull request. See
    [decision 8](adr/0008-github-flow-in-the-office.md) and [decision 10](adr/0010-pull-requests.md).
 
 ```
-contract -> store.submit -> READY -> office._dispatch -> RUNNING -> VALIDATING (gate.judge) -> REVIEWING, if needed
+contract -> store.submit -> READY -> dispatch -> RUNNING -> VALIDATING (gate.judge) -> REVIEWING, if needed
                               ^                                          |                         |
                               +---------- checks failed, or the review asks for changes -----------+
                                                                          |
-                                                                    office._merge -> COMPLETED
+                                                                           merge -> COMPLETED
 ```
 
-When a task is stuck in `NEEDS_HELP`, a senior agent may advise the junior (`orchestrator/office/followup.rs`, `_help`). In
-automatic mode the office goes on: a senior agent may write the change itself, or a colleague starts over if no senior
-agent may see the task or it changes no files. Only then does the task wait for a person, and everything that does
+When a task is stuck in `NEEDS_HELP`, a senior agent may advise the junior (`Orchestrator::help` in
+`orchestrator/office/followup.rs`). In automatic mode the office goes on: a senior agent may write the change itself,
+or a colleague starts over if no senior agent may see the task or it changes no files. Only then does the task wait for a person, and everything that does
 not depend on it goes on meanwhile. The report lists these choices under "Without you".
 See [decision 12](adr/0012-automatic-mode.md).
 
@@ -69,8 +70,8 @@ at most 20 of at most 300 characters. `observed` evidence needs a reference. A r
 Each message carries a data policy and is refused if the recipient may not see it.
 
 Unread `QUESTION`, `BLOCKER`, `REVIEW_REQUEST` or `HANDOFF` messages create a short reply turn.
-`office._create_reply_turns` makes a `REPLY` task with `max_attempts = 2` and `turn_timeout = 600`. Reply and review
-turns cannot start new conversations, wait or delegate. For external providers, messages wait for
+`Orchestrator::create_reply_turns` in `orchestrator/office/mod.rs` makes a `REPLY` task with `max_attempts = 2` and
+`turn_timeout = 600`. Reply and review turns cannot start new conversations, wait or delegate. For external providers, messages wait for
 `premium_batch_window` until there are `premium_batch_size` of them, unless one is urgent.
 
 An agent can end its turn and wait for an answer or a child task. The wait is in the `waits` table with an expiry.
@@ -85,7 +86,7 @@ allowed. See [decision 4](adr/0004-waiting-and-circles.md).
 Budgets come from the task contract. Agent-to-agent messages to an `EXTERNAL` agent count against `premium_messages`.
 Other agent-to-agent messages count against `junior_messages`. Messages to or from `human` and `orchestrator` are not
 counted or limited. The first `ANSWER` to a `NEEDS_TURN` question is free; answers to answers count.
-`Mailbox._check_budget` enforces this. `store.delegate` also limits children to `MAX_DEPTH` (2), at most
+`Mailbox::check_budget` enforces this. `store.delegate` also limits children to `MAX_DEPTH` (2), at most
 `max_children` other children, narrower paths, no larger budget, no lower risk and no later deadline than the parent.
 
 ## What an agent can reach
@@ -155,16 +156,16 @@ See [decision 9](adr/0009-premium-agents-in-writing.md).
 
 Policies are `DataPolicy.UNSET`, `DataPolicy.LOCAL_ONLY` and `DataPolicy.EXTERNAL_ALLOWED`. `inherit` lets a silent
 part follow its parent; any other part can only be stricter. `strictest` lets `LOCAL_ONLY` win and returns `UNSET` if
-any input is `UNSET`. For `EXTERNAL`, `office._may_see` uses the strictest policy of the job and all its tasks, so one
-stricter task blocks external providers for the whole job. A refused `FHNW` send says the configuration does not allow
+any input is `UNSET`. For `EXTERNAL`, `Orchestrator::may_see` in `orchestrator/office/mod.rs` uses the strictest
+policy of the job and all its tasks, so one stricter task blocks external providers for the whole job. A refused `FHNW` send says the configuration does not allow
 Planet Express (`fhnw_allowed`). A refused `EXTERNAL` send names the policy.
 See [decision 6](adr/0006-shared-fhnw-service.md) and [decision 9](adr/0009-premium-agents-in-writing.md).
 
 ## Speed
 
 `SpeedLimiter` in `orchestrator/limiter.rs` sets how many inference requests run at once. It starts at `free = 8`; up
-to 8 always run. There is no fixed maximum and no schedule. `broker._forward` takes a `slot()` before each upstream
-request. `slot()` waits while `in_flight` is at or above `limit` or a provider block is active.
+to 8 always run. There is no fixed maximum and no schedule. `forward` in `security/broker.rs` takes a `slot()` before
+each upstream request. `slot()` waits while `in_flight` is at or above `limit` or a provider block is active.
 See [decision 7](adr/0007-scale-by-tokens-per-second.md).
 
 The limiter measures streamed answer speed in tokens per second. `speed_of` uses only answers with at least
@@ -188,9 +189,9 @@ Only one orchestrator runs per installation. `Orchestrator.run` holds a non-bloc
 See [decision 1](adr/0001-one-process-and-sqlite.md).
 
 A task in `RUNNING` or `VALIDATING` holds a lease. `store.claim` sets `lease_owner` to the orchestrator owner id (pid
-plus a random token) and `lease_expires` to now plus `timing.lease`. `_heartbeat` calls `store.heartbeat` every
-`timing.heartbeat` to extend it. If `store.heartbeat` returns `False`, the task was cancelled or taken over;
-`_heartbeat` stops and cancels the attempt if the task is terminal.
+plus a random token) and `lease_expires` to now plus `timing.lease`. `heartbeat` in `orchestrator/office/run.rs` calls
+`store.heartbeat` every `timing.heartbeat` to extend it. If `store.heartbeat` returns `False`, the task was cancelled or taken over;
+`heartbeat` stops and cancels the attempt if the task is terminal.
 
 A normal `tick` starts with `store.recover(self.owner)`. A leased task is left alone only when it belongs to this owner
 and its lease has not expired. Only the lock holder calls `recover`, so any other owner is dead. Other leased tasks
@@ -198,8 +199,9 @@ are recovered: open attempts end as `INTERRUPTED`, the interruption count rises,
 After more than `MAX_INTERRUPTIONS` (5) interruptions it goes to `NEEDS_HELP`. A planned stop uses `planned=True` and
 does not count as an interruption.
 
-At startup, `_clean_up_after_a_crash` kills all sandboxes, removes stray git locks and locked worktrees and undoes a cut-off update of files with
-`workspaces.recover`, recovers tasks, clears the run folder, deletes gauges and answer rows older than `KEEP_ANSWERS`
+At startup, `clean_up_after_a_crash` in `orchestrator/office/run.rs` kills all sandboxes, removes stray git locks and
+locked worktrees and undoes a cut-off update of files with `workspaces.recover`, recovers tasks, clears the run folder,
+deletes gauges and answer rows older than `KEEP_ANSWERS`
 (30 days), and clears the pressure flag. Nothing needed after a restart lives only in memory. Dedupe keys stop a second
 copy of a reply turn, review, advice, child task or message. A task whose commit is already merged completes with "was
 already merged" instead of merging again. Pull request state is also in the database, so a crash creates no second pull
