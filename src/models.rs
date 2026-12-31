@@ -147,6 +147,9 @@ string_enum! {
         Advice => "advice",
         Rescue => "rescue",
         Judge => "judge",
+        Replan => "replan",
+        ReplanReview => "replan_review",
+        MilestonePlan => "milestone_plan",
     }
 }
 
@@ -155,6 +158,8 @@ pub const INTERNAL: &[TaskKind] = &[
     TaskKind::Reply,
     TaskKind::Advice,
     TaskKind::Rescue,
+    TaskKind::Replan,
+    TaskKind::ReplanReview,
 ];
 
 pub const HELP: &[TaskKind] = &[TaskKind::Advice, TaskKind::Rescue];
@@ -164,6 +169,9 @@ pub const ALONE: &[&str] = &[
     "task.restarted",
     "task.remarks",
     "task.unreviewed",
+    "task.split",
+    "job.replanned",
+    "coffee.idea_adopted",
 ];
 
 string_enum! {
@@ -309,6 +317,7 @@ macro_rules! string_len_deserializer {
 string_len_deserializer!(deserialize_run, Some(1), None);
 string_len_deserializer!(deserialize_objective, Some(1), Some(4000));
 string_len_deserializer!(deserialize_specification, None, Some(60_000));
+string_len_deserializer!(deserialize_title, Some(1), None);
 
 static TASK_KEY_PATTERN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z0-9_.-]{1,60}$").expect("task key pattern"));
@@ -380,6 +389,7 @@ int_deserializer!(deserialize_junior_messages, Some(0), None);
 int_deserializer!(deserialize_premium_messages, Some(0), None);
 int_deserializer!(deserialize_max_children, Some(0), None);
 int_deserializer!(deserialize_priority, Some(-100), Some(100));
+int_deserializer!(deserialize_extensions, Some(0), Some(3));
 int_deserializer!(deserialize_rescues, Some(0), Some(5));
 int_deserializer!(deserialize_restarts, Some(0), Some(5));
 option_int_deserializer!(deserialize_rounds, Some(0), None);
@@ -701,6 +711,8 @@ pub struct Mode {
     pub high: ReviewNeed,
     /// A senior agent explains once what to do if a junior is stuck
     pub advice: bool,
+    /// Extra senior-granted attempt resets when a junior times out
+    pub extensions: i64,
     /// A person accepts changes of high risk after their review
     pub accept: bool,
     /// How often senior agents write the change, after advice
@@ -726,6 +738,8 @@ struct ModeFields {
     high: ReviewNeed,
     #[serde(default = "default_true")]
     advice: bool,
+    #[serde(default, deserialize_with = "deserialize_extensions")]
+    extensions: i64,
     #[serde(default = "default_true")]
     accept: bool,
     #[serde(default, deserialize_with = "deserialize_rescues")]
@@ -747,6 +761,7 @@ impl Default for Mode {
             medium: default_review_need_premium(),
             high: default_review_need_premium(),
             advice: default_true(),
+            extensions: 0,
             accept: default_true(),
             rescues: 0,
             restarts: 0,
@@ -791,6 +806,7 @@ impl<'de> Deserialize<'de> for Mode {
             medium: fields.medium,
             high: fields.high,
             advice: fields.advice,
+            extensions: fields.extensions,
             accept: fields.accept,
             rescues: fields.rescues,
             restarts: fields.restarts,
@@ -908,6 +924,42 @@ pub struct Pull {
     /// the senior agent wants to see the corrections
     #[serde(default)]
     pub again: bool,
+}
+
+string_enum! {
+    pub enum MilestoneState {
+        Waiting => "WAITING",
+        Running => "RUNNING",
+        Completed => "COMPLETED",
+        Failed => "FAILED",
+        Cancelled => "CANCELLED",
+    }
+}
+
+fn default_milestone_state() -> MilestoneState {
+    MilestoneState::Waiting
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Milestone {
+    pub id: String,
+    pub parent_job_id: String,
+    #[serde(deserialize_with = "deserialize_task_key")]
+    pub key: String,
+    #[serde(deserialize_with = "deserialize_title")]
+    pub title: String,
+    pub specification: String,
+    pub contract: TaskContract,
+    pub depends_on: Vec<String>,
+    #[serde(default)]
+    pub child_job_id: Option<String>,
+    #[serde(default = "default_milestone_state")]
+    pub state: MilestoneState,
+    #[serde(default)]
+    pub reason: String,
+    pub created_at: f64,
+    pub updated_at: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

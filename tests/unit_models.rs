@@ -1,9 +1,9 @@
 use ai_council::models::{
     ALONE, Author, Budget, ChangeType, CommandResult, DataPolicy, Decision, Evidence, Gauge, HELP,
-    INTERNAL, Invalid, Job, JobState, Level, Message, MessageType, Mode, Outcome, Pull, PullState,
-    RepoGlob, ReviewNeed, Role, SUBSCRIPTION_REQUESTS, SUBSCRIPTION_TOKENS, Task, TaskContract,
-    TaskGraph, TaskKind, TaskSpec, TaskState, TurnResult, Usage, ValidationCommand,
-    ValidationReport, Violation, new_id, now, parse,
+    INTERNAL, Invalid, Job, JobState, Level, Message, MessageType, Milestone, MilestoneState, Mode,
+    Outcome, Pull, PullState, RepoGlob, ReviewNeed, Role, SUBSCRIPTION_REQUESTS,
+    SUBSCRIPTION_TOKENS, Task, TaskContract, TaskGraph, TaskKind, TaskSpec, TaskState, TurnResult,
+    Usage, ValidationCommand, ValidationReport, Violation, new_id, now, parse,
 };
 use serde_json::{Value, json};
 use std::str::FromStr;
@@ -52,6 +52,9 @@ fn enums_cover_all_values_in_declaration_order() {
             "advice",
             "rescue",
             "judge",
+            "replan",
+            "replan_review",
+            "milestone_plan",
         ]
     );
     assert_eq!(
@@ -144,6 +147,13 @@ fn enums_cover_all_values_in_declaration_order() {
             "closed",
         ]
     );
+    assert_eq!(
+        MilestoneState::ALL
+            .iter()
+            .map(|v| v.as_str())
+            .collect::<Vec<_>>(),
+        ["WAITING", "RUNNING", "COMPLETED", "FAILED", "CANCELLED"]
+    );
 
     for kind in TaskKind::ALL {
         assert_eq!(kind.to_string(), kind.as_str());
@@ -183,7 +193,9 @@ fn constants_match_python() {
             TaskKind::Review,
             TaskKind::Reply,
             TaskKind::Advice,
-            TaskKind::Rescue
+            TaskKind::Rescue,
+            TaskKind::Replan,
+            TaskKind::ReplanReview
         ]
     );
     assert_eq!(HELP, &[TaskKind::Advice, TaskKind::Rescue]);
@@ -193,7 +205,10 @@ fn constants_match_python() {
             "task.rescued",
             "task.restarted",
             "task.remarks",
-            "task.unreviewed"
+            "task.unreviewed",
+            "task.split",
+            "job.replanned",
+            "coffee.idea_adopted"
         ]
     );
     assert_eq!(SUBSCRIPTION_REQUESTS, 200);
@@ -238,6 +253,7 @@ fn defaults_match_python() {
     assert_eq!(mode.medium, ReviewNeed::Premium);
     assert_eq!(mode.high, ReviewNeed::Premium);
     assert!(mode.advice);
+    assert_eq!(mode.extensions, 0);
     assert!(mode.accept);
     assert_eq!(mode.rescues, 0);
     assert_eq!(mode.restarts, 0);
@@ -628,6 +644,8 @@ fn each_numeric_limit_holds_on_deserialize() {
     );
 
     for (field, bad, reason) in [
+        ("extensions", -1, "Input should be greater than or equal to 0"),
+        ("extensions", 4, "Input should be less than or equal to 3"),
         ("rescues", 6, "Input should be less than or equal to 5"),
         ("restarts", -1, "Input should be greater than or equal to 0"),
         ("rounds", -1, "Input should be greater than or equal to 0"),
@@ -643,6 +661,8 @@ fn each_numeric_limit_holds_on_deserialize() {
         assert_eq!(err.path, field);
         assert_eq!(err.reason, "Input should be less than or equal to 5");
     }
+    assert!(parse::<Mode>(json!({"extensions": 0})).is_ok());
+    assert!(parse::<Mode>(json!({"extensions": 3})).is_ok());
     assert!(parse::<Mode>(json!({"rescues": 5, "restarts": 5, "rounds": 0})).is_ok());
     assert!(
         parse::<Mode>(json!({"rounds": null}))
@@ -894,6 +914,7 @@ fn mode_rules_and_review() {
         "medium": "peer",
         "high": "premium",
         "advice": false,
+        "extensions": 3,
         "accept": false,
         "rescues": 2,
         "restarts": 1,
@@ -905,6 +926,7 @@ fn mode_rules_and_review() {
     assert_eq!(mode.review(Level::Low), ReviewNeed::None);
     assert_eq!(mode.review(Level::Medium), ReviewNeed::Peer);
     assert_eq!(mode.review(Level::High), ReviewNeed::Premium);
+    assert_eq!(mode.extensions, 3);
     assert_eq!(Mode::default().review(Level::High), ReviewNeed::Premium);
 
     let mode = parse::<Mode>(json!({"low": "peer", "medium": "peer"})).unwrap();
@@ -926,6 +948,9 @@ fn task_contract_writes() {
         (TaskKind::Advice, false),
         (TaskKind::Rescue, false),
         (TaskKind::Judge, false),
+        (TaskKind::Replan, false),
+        (TaskKind::ReplanReview, false),
+        (TaskKind::MilestonePlan, false),
     ] {
         let mut value = serde_json::to_value(&contract).unwrap();
         value["kind"] = json!(kind.as_str());
@@ -935,6 +960,128 @@ fn task_contract_writes() {
             "{kind}"
         );
     }
+}
+
+#[test]
+fn milestone_defaults_limits_and_round_trip() {
+    let minimal = json!({
+        "id": "m1",
+        "parent_job_id": "j1",
+        "key": "feat-a",
+        "title": "Feature a",
+        "specification": "Spec",
+        "contract": {"objective": "x"},
+        "depends_on": ["feat-0"],
+        "created_at": 1.0,
+        "updated_at": 2.0
+    });
+    let milestone: Milestone = parse(minimal.clone()).unwrap();
+    assert_eq!(milestone.child_job_id, None);
+    assert_eq!(milestone.state, MilestoneState::Waiting);
+    assert_eq!(milestone.reason, "");
+    assert_eq!(
+        serde_json::to_value(&milestone).unwrap(),
+        json!({
+            "id": "m1",
+            "parent_job_id": "j1",
+            "key": "feat-a",
+            "title": "Feature a",
+            "specification": "Spec",
+            "contract": {
+                "objective": "x",
+                "specification": "",
+                "kind": "implement",
+                "change": null,
+                "role": "junior_developer",
+                "agent": null,
+                "permitted_paths": ["**"],
+                "acceptance_paths": [],
+                "validation": [],
+                "acceptance_criteria": [],
+                "required_artifacts": [],
+                "complexity": "low",
+                "risk": "medium",
+                "data_policy": "unset",
+                "deadline": null,
+                "budget": {
+                    "max_attempts": 3,
+                    "turn_timeout": 1800,
+                    "max_tokens": null,
+                    "max_requests": null,
+                    "junior_messages": 20,
+                    "premium_messages": 3,
+                    "max_children": 4
+                }
+            },
+            "depends_on": ["feat-0"],
+            "child_job_id": null,
+            "state": "WAITING",
+            "reason": "",
+            "created_at": 1.0,
+            "updated_at": 2.0
+        })
+    );
+
+    let filled: Milestone = parse(json!({
+        "id": "m1",
+        "parent_job_id": "j1",
+        "key": "A.b-c_0",
+        "title": "é",
+        "specification": "",
+        "contract": {"objective": "x"},
+        "depends_on": [],
+        "child_job_id": "j2",
+        "state": "COMPLETED",
+        "reason": "done",
+        "created_at": 1.0,
+        "updated_at": 2.0
+    }))
+    .unwrap();
+    assert_eq!(filled.child_job_id.as_deref(), Some("j2"));
+    assert_eq!(filled.state, MilestoneState::Completed);
+    assert_eq!(filled.reason, "done");
+    assert_eq!(
+        parse::<Milestone>(serde_json::to_value(&filled).unwrap()).unwrap(),
+        filled
+    );
+
+    let mut bad = minimal.clone();
+    bad["title"] = json!("");
+    let err = parse::<Milestone>(bad).unwrap_err();
+    assert_eq!(err.path, "title");
+    assert_eq!(err.reason, "String should have at least 1 character");
+
+    let mut bad = minimal.clone();
+    bad["title"] = json!(" ");
+    assert!(parse::<Milestone>(bad).is_ok());
+
+    for key in ["a".to_string(), "x".repeat(60)] {
+        let mut good = minimal.clone();
+        good["key"] = json!(key);
+        assert_eq!(parse::<Milestone>(good).unwrap().key, key);
+    }
+    for key in ["", "a b", "a/b", &"x".repeat(61)] {
+        let mut bad = minimal.clone();
+        bad["key"] = json!(key);
+        let err = parse::<Milestone>(bad).unwrap_err();
+        assert_eq!(err.path, "key");
+        assert_eq!(
+            err.reason,
+            "String should match pattern '^[A-Za-z0-9_.-]{1,60}$'"
+        );
+    }
+
+    let mut bad = minimal.clone();
+    bad["extra"] = json!(true);
+    assert!(parse::<Milestone>(bad).is_err());
+    let mut bad = minimal.clone();
+    bad.as_object_mut().unwrap().remove("specification");
+    assert!(parse::<Milestone>(bad).is_err());
+    let mut bad = minimal;
+    bad["contract"] = json!({"objective": ""});
+    let err = parse::<Milestone>(bad).unwrap_err();
+    assert_eq!(err.path, "contract.objective");
+    assert_eq!(err.reason, "String should have at least 1 character");
 }
 
 #[test]

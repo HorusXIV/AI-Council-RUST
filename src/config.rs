@@ -1144,6 +1144,7 @@ pub const BALANCED: Mode = Mode {
     medium: ReviewNeed::Peer,
     high: ReviewNeed::Premium,
     advice: true,
+    extensions: 0,
     accept: false,
     rescues: 0,
     restarts: 0,

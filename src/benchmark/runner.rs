@@ -163,6 +163,7 @@ pub fn mode(review: ReviewNeed, advice: impl Into<Option<bool>>) -> Mode {
         medium: review,
         high: ReviewNeed::Premium,
         advice,
+        extensions: 0,
         accept: false,
         rescues: 0,
         restarts: 0,
