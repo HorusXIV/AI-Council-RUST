@@ -1,0 +1,4 @@
+- Enforce invariants in constructors/methods on directly built structs, not only in `Deserialize` implementations.
+- Avoid raw `unsafe` / `libc` FFI structs and manual memory layouts when safe wrappers (`nix`, `std`, or existing crates) are available.
+- Never panic in `Drop` or assume an ambient async runtime (e.g. `LocalSet`); propagate errors instead of `.unwrap()` in library code.
+- Test real integration seams (HTTP framing/`Content-Length`, filesystem, subprocesses) alongside unit tests.

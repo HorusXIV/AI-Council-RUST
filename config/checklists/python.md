@@ -1,0 +1,3 @@
+- Validate inputs and invariants on direct model/class construction, not only at CLI or JSON boundaries.
+- Never silently swallow errors (`except Exception: pass`); ensure files, sockets, and subprocesses clean up in `with` or `finally`.
+- Test real integration seams (SQLite, HTTP, filesystem, subprocesses) in addition to mocked unit tests.
