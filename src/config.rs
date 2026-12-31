@@ -279,7 +279,13 @@ where
         }
 
         fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<T, A::Error> {
-            T::deserialize(de::value::MapAccessDeserializer::new(map))
+            T::deserialize(de::value::MapAccessDeserializer::new(map)).map_err(|error| {
+                if error.to_string().starts_with("unknown field `") {
+                    <A::Error as de::Error>::custom("Extra inputs are not permitted")
+                } else {
+                    error
+                }
+            })
         }
 
         fn visit_bool<E: de::Error>(self, _: bool) -> Result<T, E> {

@@ -555,6 +555,23 @@ fn configuration_types_have_python_defaults_and_validators() {
     }))
     .unwrap();
     assert_eq!(prefixed.allowance_prefix.as_deref(), Some("3p"));
+    let claude: ProviderConfig = parse(json!({
+        "kind": "claude",
+        "reach": "external",
+        "max_usage": 0.95
+    }))
+    .unwrap();
+    assert_eq!(claude.max_usage, Some(0.95));
+    let error = parse::<ProviderConfig>(json!({
+        "kind": "claude",
+        "reach": "external",
+        "max_usage": 0.99
+    }))
+    .expect_err("subscription above the allowance ceiling cap");
+    assert_eq!(
+        error.reason,
+        "Input should be less than or equal to 0.95"
+    );
     let error = parse::<ProviderConfig>(json!({"kind": "x", "reach": "machine"}))
         .expect_err("unknown kind");
     assert_eq!(
@@ -643,7 +660,12 @@ fn configuration_types_have_python_defaults_and_validators() {
         assert_eq!(error.path, field);
         assert_eq!(error.reason, "Input should be greater than or equal to 1");
     }
-    assert!(parse::<ProviderConfig>(json!({"kind": "mock", "reach": "machine", "extra": 1})).is_err());
+    assert_eq!(
+        parse::<ProviderConfig>(json!({"kind": "mock", "reach": "machine", "extra": 1}))
+            .expect_err("unknown provider key")
+            .reason,
+        "Extra inputs are not permitted"
+    );
 
     assert_eq!(
         parse::<Concurrency>(json!({})).unwrap(),
@@ -679,7 +701,12 @@ fn configuration_types_have_python_defaults_and_validators() {
             .reason,
         "Input should be greater than 0"
     );
-    assert!(parse::<Concurrency>(json!({"extra": 1})).is_err());
+    assert_eq!(
+        parse::<Concurrency>(json!({"extra": 1}))
+            .expect_err("unknown concurrency key")
+            .reason,
+        "Extra inputs are not permitted"
+    );
 
     assert_eq!(
         parse::<Timing>(json!({})).unwrap(),
@@ -828,22 +855,31 @@ fn configuration_types_have_python_defaults_and_validators() {
             output_bytes: 4_000_000,
         }
     );
-    assert!(parse::<Limits>(json!({"extra": 1})).is_err());
+    for (name, value) in [
+        ("Limits", parse::<Limits>(json!({"extra": 1})).map(|_| ())),
+        ("Timing", parse::<Timing>(json!({"extra": 1})).map(|_| ())),
+        ("Computer", parse::<Computer>(json!({"extra": 1})).map(|_| ())),
+        ("Web", parse::<Web>(json!({"extra": 1})).map(|_| ())),
+        ("GitHub", parse::<GitHub>(json!({"extra": 1})).map(|_| ())),
+        ("Registries", parse::<Registries>(json!({"extra": 1})).map(|_| ())),
+        (
+            "Settings",
+            parse::<Settings>(json!({
+                "root": "/r",
+                "extra": 1,
+                "providers": {},
+                "agents": {}
+            }))
+            .map(|_| ()),
+        ),
+    ] {
+        assert_eq!(
+            value.expect_err(name).reason,
+            "Extra inputs are not permitted",
+            "{name}"
+        );
+    }
     assert!(parse::<Registries>(json!({"hosts": [1]})).is_err());
-    assert!(parse::<Timing>(json!({"extra": 1})).is_err());
-    assert!(parse::<Computer>(json!({"extra": 1})).is_err());
-    assert!(parse::<Web>(json!({"extra": 1})).is_err());
-    assert!(parse::<GitHub>(json!({"extra": 1})).is_err());
-    assert!(parse::<Registries>(json!({"extra": 1})).is_err());
-    assert!(
-        parse::<Settings>(json!({
-            "root": "/r",
-            "extra": 1,
-            "providers": {},
-            "agents": {}
-        }))
-        .is_err()
-    );
 
     let with_build: Settings = parse(json!({
         "root": "/r",
@@ -894,15 +930,15 @@ fn configuration_types_have_python_defaults_and_validators() {
             "Input should be a valid dictionary or instance of Limits"
         );
     }
-    assert!(
-        parse::<Settings>(json!({
-            "root": "/r",
-            "build_sandbox": {"extra": 1},
-            "providers": {},
-            "agents": {}
-        }))
-        .is_err()
-    );
+    let error = parse::<Settings>(json!({
+        "root": "/r",
+        "build_sandbox": {"memory": 2048},
+        "providers": {},
+        "agents": {}
+    }))
+    .expect_err("build_sandbox unknown key");
+    assert_eq!(error.path, "build_sandbox.memory");
+    assert_eq!(error.reason, "Extra inputs are not permitted");
     let error = parse::<Settings>(json!({
         "root": "/r",
         "build_sandbox": {"memory_mb": null},
