@@ -10,8 +10,8 @@ Each folder in `tasks/` is one small piece of real work with an answer that can 
   specification says.
 - `solution/`: files that are copied over `repo/` and solve the task, to prove that it can be solved.
 
-`python scripts/check_benchmark.py [TASK ...]` checks that the hidden tests fail before and pass after the solution.
-Only the Python standard library and pytest are available.
+`sh scripts/check_benchmark.sh [TASK ...]` checks that the hidden tests fail before and pass after the solution.
+It runs `cargo test --test it_benchmark_tasks`. Only the Python standard library and pytest are available.
 
 ## Comparing ways to work
 

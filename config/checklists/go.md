@@ -1,0 +1,3 @@
+- Check and wrap every returned `error`; avoid goroutine leaks and always honor `context.Context` cancellation.
+- Validate invariants on directly constructed structs (including zero values), not only JSON-unmarshaled inputs.
+- Exercise real HTTP/IO seams and concurrency paths (with `-race` where supported), not only mocked units.

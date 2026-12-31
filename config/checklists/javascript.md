@@ -1,0 +1,3 @@
+- Validate untrusted inputs and DOM/URL boundaries (never inject untrusted text via `innerHTML` or unvalidated URLs).
+- Handle rejected promises and clean up event listeners, timers, and streams properly.
+- Test real module interactions and rendered DOM output alongside isolated helper tests.
