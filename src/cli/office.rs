@@ -586,8 +586,11 @@ pub fn watch(
     out: &mut dyn Write,
     options: &WatchOptions,
 ) -> Result<(), WatchError> {
+    let fallback_width = options.width;
+    let fallback_height = options.height;
+    let mut size = || terminal_size(fallback_width, fallback_height);
     if !options.terminal {
-        return watch_with_sleep(db, settings, out, options, &mut |_seconds| Ok(()));
+        return watch_with_size(db, settings, out, options, &mut |_seconds| Ok(()), &mut size);
     }
     INTERRUPTED.store(false, AtomicOrdering::SeqCst);
     let action = SigAction::new(
@@ -597,23 +600,74 @@ pub fn watch(
     );
     let previous = unsafe { sigaction(Signal::SIGINT, &action) }
         .map_err(|error| io::Error::from_raw_os_error(error as i32))?;
-    let result = watch_with_sleep(db, settings, out, options, &mut |seconds| {
-        let deadline = Instant::now() + Duration::from_secs_f64(seconds.max(0.0));
-        loop {
-            if INTERRUPTED.load(AtomicOrdering::SeqCst) {
-                return Err(WatchError::Interrupted);
+    let result = watch_with_size(
+        db,
+        settings,
+        out,
+        options,
+        &mut |seconds| {
+            let deadline = Instant::now() + Duration::from_secs_f64(seconds.max(0.0));
+            loop {
+                if INTERRUPTED.load(AtomicOrdering::SeqCst) {
+                    return Err(WatchError::Interrupted);
+                }
+                let now = Instant::now();
+                if now >= deadline {
+                    return Ok(());
+                }
+                thread::sleep((deadline - now).min(Duration::from_millis(50)));
             }
-            let now = Instant::now();
-            if now >= deadline {
-                return Ok(());
-            }
-            thread::sleep((deadline - now).min(Duration::from_millis(50)));
-        }
-    });
+        },
+        &mut size,
+    );
     unsafe {
         let _ = sigaction(Signal::SIGINT, &previous);
     }
     result
+}
+
+fn terminal_winsize() -> Option<(usize, usize)> {
+    let mut size: nix::libc::winsize = unsafe { std::mem::zeroed() };
+    let result = unsafe {
+        nix::libc::ioctl(
+            nix::libc::STDOUT_FILENO,
+            nix::libc::TIOCGWINSZ,
+            &mut size,
+        )
+    };
+    if result == 0 && size.ws_col > 0 && size.ws_row > 0 {
+        Some((size.ws_col as usize, size.ws_row as usize))
+    } else {
+        None
+    }
+}
+
+/// The terminal size, preferring `COLUMNS`/`LINES` like Python's `shutil.get_terminal_size`, then the terminal
+/// itself, then the given fallback.
+pub fn terminal_size(fallback_width: usize, fallback_height: usize) -> (usize, usize) {
+    let env_number = |name: &str| {
+        std::env::var(name)
+            .ok()
+            .and_then(|value| value.trim().parse::<usize>().ok())
+            .filter(|value| *value > 0)
+    };
+    let columns = env_number("COLUMNS");
+    let lines = env_number("LINES");
+    if let (Some(columns), Some(lines)) = (columns, lines) {
+        return (columns, lines);
+    }
+    let measured = if columns.is_none() || lines.is_none() {
+        terminal_winsize()
+    } else {
+        None
+    };
+    let width = columns
+        .or_else(|| measured.map(|(width, _)| width))
+        .unwrap_or(fallback_width);
+    let height = lines
+        .or_else(|| measured.map(|(_, height)| height))
+        .unwrap_or(fallback_height);
+    (width, height)
 }
 
 pub fn watch_with_sleep(
@@ -623,12 +677,27 @@ pub fn watch_with_sleep(
     options: &WatchOptions,
     sleep: &mut dyn FnMut(f64) -> Result<(), WatchError>,
 ) -> Result<(), WatchError> {
+    let width = options.width;
+    let height = options.height;
+    let mut size = || (width, height);
+    watch_with_size(db, settings, out, options, sleep, &mut size)
+}
+
+pub fn watch_with_size(
+    db: &std::rc::Rc<Database>,
+    settings: &Settings,
+    out: &mut dyn Write,
+    options: &WatchOptions,
+    sleep: &mut dyn FnMut(f64) -> Result<(), WatchError>,
+    size: &mut dyn FnMut() -> (usize, usize),
+) -> Result<(), WatchError> {
     let colors = options.colors
         && options.terminal
         && std::env::var_os("NO_COLOR").is_none();
     if !options.terminal {
+        let (width, _height) = size();
         let screen_options = ScreenOptions {
-            width: options.width,
+            width,
             colors: false,
         };
         let text = current(db, settings, 10_000, &screen_options)?;
@@ -636,18 +705,18 @@ pub fn watch_with_sleep(
         out.write_all(b"\n")?;
         return Ok(());
     }
-    let screen_options = ScreenOptions {
-        width: options.width,
-        colors,
-    };
     out.write_all(b"\x1b[?1049h\x1b[?25l")?;
     let result = (|| -> Result<(), WatchError> {
-        let first = current(db, settings, options.height as i64, &screen_options)?;
+        let (width, height) = size();
+        let screen_options = ScreenOptions { width, colors };
+        let first = current(db, settings, height as i64, &screen_options)?;
         out.write_all(first.as_bytes())?;
         out.flush()?;
         loop {
             sleep(options.seconds)?;
-            let frame = current(db, settings, options.height as i64, &screen_options)?;
+            let (width, height) = size();
+            let screen_options = ScreenOptions { width, colors };
+            let frame = current(db, settings, height as i64, &screen_options)?;
             out.write_all(b"\x1b[H\x1b[2J")?;
             out.write_all(frame.as_bytes())?;
             out.flush()?;

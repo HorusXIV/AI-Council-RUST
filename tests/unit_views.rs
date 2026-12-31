@@ -636,3 +636,83 @@ fn test_nothing_is_cut_off_on_a_normal_terminal() {
         );
     }
 }
+
+#[test]
+fn test_quota_sanitizes_allowance_names() {
+    let (_folder, db) = base::db();
+    let (_root, settings) = base::settings_fixture();
+    let provider = "fhnw";
+    let name = "weekly\u{1b}[2J";
+    let used = 0.25f64;
+    let resets_at: Option<f64> = None;
+    let updated_at = ai_council::models::now();
+    db.insert(
+        "allowances",
+        &[
+            ("provider", &provider),
+            ("name", &name),
+            ("used", &used),
+            ("resets_at", &resets_at),
+            ("updated_at", &updated_at),
+        ],
+    )
+    .unwrap();
+    let out = views::quota_with(
+        &db,
+        &settings,
+        &RenderOptions {
+            width: 400,
+            colors: false,
+        },
+    )
+    .unwrap();
+    assert!(!out.contains('\x1b'), "{out:?}");
+    assert!(out.contains("weekly [2J: 75% left"), "{out:?}");
+}
+
+#[test]
+fn test_validation_summary_keeps_lines_and_indentation() {
+    let (_folder, db) = base::db();
+    let (_root, settings) = base::settings_fixture();
+    let store = base::store(&db);
+    let job = base::job(&store);
+    let ids = add(&store, &job, &["a"], &[]);
+    let attempt = store
+        .claim(&ids["a"], "ada", "fhnw", "me", 60.0)
+        .unwrap()
+        .expect("attempt");
+    let failed = CommandResult {
+        run: "pytest".to_string(),
+        exit_code: 1,
+        passed: false,
+        seconds: 1.0,
+        output_tail: "FAILED x\n  File \"a.py\", line 3\n    boom".to_string(),
+    };
+    let report = ValidationReport {
+        passed: false,
+        commit: None,
+        violations: Vec::new(),
+        commands: vec![failed],
+        changed_paths: Vec::new(),
+        needs_review: false,
+        fingerprint: String::new(),
+        patch_path: None,
+    };
+    store
+        .record_validation(&ids["a"], &attempt, &report)
+        .unwrap();
+    let out = views::task_with(
+        &db,
+        &settings,
+        &ids["a"],
+        &RenderOptions {
+            width: 400,
+            colors: false,
+        },
+    )
+    .unwrap();
+    let lines: Vec<&str> = out.split('\n').collect();
+    assert!(lines.contains(&"FAILED x"), "{out:?}");
+    assert!(lines.contains(&"  File \"a.py\", line 3"), "{out:?}");
+    assert!(lines.contains(&"    boom"), "{out:?}");
+}

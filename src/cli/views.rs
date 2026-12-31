@@ -763,12 +763,14 @@ fn build_task(
     add_to(
         &mut fields,
         "artifacts",
-        settings
-            .artifacts()
-            .join(&item.job_id)
-            .join(&item.id)
-            .display()
-            .to_string(),
+        clean(
+            &settings
+                .artifacts()
+                .join(&item.job_id)
+                .join(&item.id)
+                .display()
+                .to_string(),
+        ),
     );
     let mut doc = Doc::new();
     doc.table(fields);
@@ -829,7 +831,14 @@ fn build_task(
     let report = store.last_validation(&item.id).map_err(ViewError::from)?;
     doc.line(vec![Span::plain("Last validation:")]);
     match report {
-        Some(report) => doc.line(vec![Span::plain(clean(&report.summary(None)))]),
+        Some(report) => {
+            let summary = clean(&report.summary(None));
+            let lines: Vec<Vec<Span>> = summary
+                .split('\n')
+                .map(|line| vec![Span::plain(line.to_string())])
+                .collect();
+            doc.lines(lines);
+        }
         None => doc.line(vec![Span::plain("none")]),
     }
     Ok(doc)
@@ -1099,7 +1108,7 @@ fn build_quota(db: &Rc<Database>, settings: &Settings) -> Result<Doc, ViewError>
         let left = known
             .iter()
             .map(|allowance| {
-                let mut text = allowance.left();
+                let mut text = clean(&allowance.left());
                 if let Some(resets_at) = allowance.resets_at.filter(|value| *value != 0.0) {
                     text.push_str(&format!(", resets {}", ago(resets_at, at)));
                 }
@@ -1111,7 +1120,11 @@ fn build_quota(db: &Rc<Database>, settings: &Settings) -> Result<Doc, ViewError>
         let (total_requests, total_tokens) = two_numbers(&total);
         let state_style = if label == "available" { None } else { Some(Style::Yellow) };
         table.add_row(vec![
-            CellText::plain(format!("{}\n({})", clean(name), config.reach)),
+            CellText::plain(format!(
+                "{}\n({})",
+                clean(name),
+                clean(&config.reach.to_string())
+            )),
             CellText::styled(clean(&label), state_style),
             CellText::plain(format!(
                 "{} requests\n{} tokens",

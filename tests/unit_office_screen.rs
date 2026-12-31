@@ -392,3 +392,62 @@ fn test_watching() {
     assert!(text.contains("\x1b[?25h"));
     assert!(text.contains("\x1b[?1049l"));
 }
+
+#[test]
+fn test_watch_refreshes_terminal_size() {
+    let (_folder, db) = base::db();
+    let (_root, settings) = base::settings_fixture();
+    let store = base::store(&db);
+    let job = base::job(&store);
+    let long_objective = "x".repeat(200);
+    db.execute(
+        "UPDATE jobs SET objective = ? WHERE id = ?",
+        &[&long_objective, &job.id],
+    )
+    .unwrap();
+    let mut live = Vec::new();
+    let mut sleeps = 0;
+    let mut sizes = [(80usize, 10usize), (60, 6), (40, 5)].into_iter();
+    let result = office::watch_with_size(
+        &db,
+        &settings,
+        &mut live,
+        &WatchOptions {
+            seconds: 1.0,
+            width: 80,
+            height: 10,
+            terminal: true,
+            colors: false,
+        },
+        &mut |_seconds| {
+            sleeps += 1;
+            if sleeps == 3 {
+                Err(WatchError::Interrupted)
+            } else {
+                Ok(())
+            }
+        },
+        &mut || sizes.next().unwrap_or((40, 5)),
+    );
+    assert!(matches!(result, Err(WatchError::Interrupted)));
+    let raw = String::from_utf8_lossy(&live)
+        .replace("\x1b[?25h", "")
+        .replace("\x1b[?1049l", "");
+    let frames: Vec<&str> = raw.split("\x1b[H\x1b[2J").collect();
+    assert_eq!(frames.len(), 3);
+    for (index, (width, height)) in [(60usize, 6usize), (40, 5)].into_iter().enumerate() {
+        let frame = frames[index + 1];
+        let lines: Vec<&str> = frame.split('\n').collect();
+        assert!(
+            lines.len() <= height,
+            "frame {index} has {} lines, expected at most {height}: {frame:?}",
+            lines.len()
+        );
+        for line in lines {
+            assert!(
+                line.chars().count() <= width,
+                "frame {index} line longer than {width}: {line:?}"
+            );
+        }
+    }
+}
