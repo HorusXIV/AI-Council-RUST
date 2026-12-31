@@ -5,6 +5,11 @@
 /.cache/
 /config/local.toml
 .venv/
+.cache/
+.worktrees/
+state/
+artifacts/
+config/local.toml
 __pycache__/
 *.egg-info/
 .pytest_cache/
@@ -14,3 +19,5 @@ __pycache__/
 *.key
 *.pem
 node_modules/
+!tests/fixtures/takeover/artifacts/
+!tests/fixtures/web/artifacts/
