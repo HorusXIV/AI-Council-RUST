@@ -108,6 +108,7 @@ use crate::orchestrator::providers::{ProviderStatus, Providers};
 use crate::orchestrator::pull_requests::{PullError, PullOffice, PullRequests};
 use crate::orchestrator::states;
 use crate::orchestrator::store::{StoreError, TaskFields, TaskStore, MAX_REASON};
+use crate::orchestrator::tidy::TidyError;
 use crate::security::broker::{Answer, Gate as BrokerGate, Grant, OnAnswer};
 use crate::security::policy::{judge, strictest, Reach, Verdict};
 use crate::security::supplies::Supplies;
@@ -166,6 +167,8 @@ pub enum OfficeError {
     #[error(transparent)]
     Gate(#[from] GateError),
     #[error(transparent)]
+    Tidy(#[from] TidyError),
+    #[error(transparent)]
     Workspace(#[from] WorkspaceError),
     #[error(transparent)]
     Git(#[from] GitError),
@@ -181,6 +184,8 @@ pub enum OfficeError {
     Io(#[from] std::io::Error),
     #[error(transparent)]
     AlreadyRunning(#[from] AlreadyRunning),
+    #[error("cancelled")]
+    Cancelled,
     #[error("{0}")]
     Invalid(String),
 }
@@ -357,12 +362,40 @@ pub struct Orchestrator {
     pub wake_notify: Rc<Notify>,
     pub stopping: Cell<bool>,
     pub pressure: RefCell<Option<String>>,
+    /// Test seams for module-level functions and the clock.
+    pub now_fn: RefCell<Rc<dyn Fn() -> f64>>,
+    pub pressure_fn: RefCell<Rc<dyn Fn(&crate::config::Concurrency, &std::path::Path) -> std::io::Result<Option<String>>>>,
+    pub on_mains_fn: RefCell<Rc<dyn Fn() -> std::io::Result<bool>>>,
+    pub awake_fn: RefCell<Rc<dyn Fn() -> crate::orchestrator::awake::Awake>>,
+    pub complete_hook: RefCell<Option<Rc<dyn Fn(&str) -> Result<(), OfficeError>>>>,
+    /// When set, an abruptly dropped `run` leaves running attempts and state as they are (a crash in tests).
+    pub skip_shutdown: Cell<bool>,
+    pub apply_verdict_hook: RefCell<Option<Rc<dyn Fn(&Orchestrator) -> Result<(), OfficeError>>>>,
+    pub author_fn: RefCell<Option<Rc<dyn Fn(Option<&str>) -> Option<Author>>>>,
+    pub merge_conflict_once: RefCell<Option<Vec<String>>>,
+    /// Cancellation tokens for running attempts and follow-up steps.
+    pub attempt_tokens: RefCell<HashMap<String, tokio_util::sync::CancellationToken>>,
+    pub following_tokens: RefCell<HashMap<String, tokio_util::sync::CancellationToken>>,
 }
 
 impl Orchestrator {
     pub fn new<F>(
         settings: Rc<Settings>,
         db: Rc<Database>,
+        make_adapters: F,
+    ) -> Rc<Orchestrator>
+    where
+        F: FnOnce(&Orchestrator) -> AdapterMap,
+    {
+        Self::new_with_workspaces(settings, db, None, None, make_adapters)
+    }
+
+    /// The same, with the limits of `Workspaces` that tests may lower.
+    pub fn new_with_workspaces<F>(
+        settings: Rc<Settings>,
+        db: Rc<Database>,
+        max_file_size: Option<i64>,
+        searched: Option<i64>,
         make_adapters: F,
     ) -> Rc<Orchestrator>
     where
@@ -387,7 +420,14 @@ impl Orchestrator {
         );
         let decisions = Decisions::new(Rc::clone(&db), TaskStore::new(Rc::clone(&db)));
         let providers = Rc::new(Providers::new(Rc::clone(&db)));
-        let workspaces = Rc::new(Workspaces::new(settings.worktrees()));
+        let mut workspace_tree = Workspaces::new(settings.worktrees());
+        if let Some(limit) = max_file_size {
+            workspace_tree.max_file_size = limit;
+        }
+        if let Some(limit) = searched {
+            workspace_tree.searched = limit;
+        }
+        let workspaces = Rc::new(workspace_tree);
         let builds = Rc::new(Semaphore::new(settings.concurrency.builds.max(0) as usize));
         let supplies = Rc::new(Supplies::new(&settings, None, None));
         let runner: Rc<dyn SupplyRunner> = supplies.clone();
@@ -477,6 +517,19 @@ impl Orchestrator {
             wake_notify,
             stopping: Cell::new(false),
             pressure: RefCell::new(None),
+            now_fn: RefCell::new(Rc::new(now)),
+            pressure_fn: RefCell::new(Rc::new(crate::orchestrator::resources::pressure)),
+            on_mains_fn: RefCell::new(Rc::new(|| {
+                crate::orchestrator::awake::on_mains(std::path::Path::new("/sys/class/power_supply"))
+            })),
+            awake_fn: RefCell::new(Rc::new(crate::orchestrator::awake::Awake::new)),
+            complete_hook: RefCell::new(None),
+            skip_shutdown: Cell::new(false),
+            apply_verdict_hook: RefCell::new(None),
+            author_fn: RefCell::new(None),
+            merge_conflict_once: RefCell::new(None),
+            attempt_tokens: RefCell::new(HashMap::new()),
+            following_tokens: RefCell::new(HashMap::new()),
         });
         let made = make_adapters(&office);
         *adapters.borrow_mut() = made;
@@ -489,6 +542,11 @@ impl Orchestrator {
 
     pub fn wake(&self) {
         self.wake_notify.notify_one();
+    }
+
+    pub fn office_now(&self) -> f64 {
+        let now = self.now_fn.borrow();
+        now()
     }
 
     pub fn idle(&self) -> Result<bool, OfficeError> {
@@ -1151,6 +1209,9 @@ impl Orchestrator {
 
     /// How an agent appears in git, or None if the job may not name agents. Copies sign as the original.
     pub fn author(&self, job: &Job, agent_id: Option<&str>) -> Option<Author> {
+        if let Some(override_fn) = self.author_fn.borrow().clone() {
+            return override_fn(agent_id);
+        }
         let staff = self.settings.staff();
         let agent = staff.original(agent_id.unwrap_or(""))?;
         if job.github {
@@ -1167,6 +1228,10 @@ impl Orchestrator {
         reason: &str,
         signed: Option<&Author>,
     ) -> Result<(), OfficeError> {
+        let hook = self.complete_hook.borrow().clone();
+        if let Some(hook) = hook {
+            hook(task_id)?;
+        }
         self.db.tx(|| -> Result<(), OfficeError> {
             if self.store.get(task_id)?.state == S::Running {
                 self.store
