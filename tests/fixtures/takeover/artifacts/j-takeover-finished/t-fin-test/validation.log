@@ -1,0 +1,2 @@
+$ python -m pytest -q
+4 passed in 0.91s

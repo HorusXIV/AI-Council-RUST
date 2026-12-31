@@ -1,0 +1,19 @@
+grace -> nora: handoff  47 h ago
+m-fin-1 about t-fin-test
+Checklist command tests pass; please document the flags.
+
+ada -> ben: question  23 h ago, unread
+m-act-q1 about t-act-help
+The export rounds half-cent amounts differently in the [test] fixture. Which rounding should I follow?
+
+ben -> ada: answer  23 h ago
+m-act-a1 about t-act-help
+Use banker's rounding; update the specification instead of the fixture.
+
+grace -> human: blocker  23 h ago, unread
+m-act-h1 about t-act-quota
+Fixture CSV is missing; I cannot generate it without network access.
+
+human -> grace: answer  23 h ago, unread
+m-act-h2 about t-act-quota
+Generate it from the sample transactions in docs/.

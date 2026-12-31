@@ -1,0 +1,39 @@
+# AI-Council, Thu 13:00 to Sun 13:00
+
+## Needs you
+
+- “Repair currency rounding in export”: Tests failed: rounding rule for CHF amounts needs a decision: `ai-council retry t-act-help`
+- pull request 42: Review the migration and merge it on GitHub: https://github.com/example/takeover-app/pull/42
+- “Document the release checklist” is ready: `ai-council deliver j-takeover-finished`
+- codex is paused: quota exhausted until Monday: `ai-council resume codex`
+
+## Document the release checklist
+
+j-takeover-finished, ready to be delivered, 3 of 3 changes completed in 25 min
+
+Completed:
+- Implement release checklist command (ada)
+- Test checklist edge cases (grace)
+- Write release checklist guide (nora)
+
+Decisions:
+- Checklist format: Keep the checklist as Markdown with one line per release step.
+
+## Add CSV export to the report
+
+j-takeover-active, pull request 42 needs you, 0 of 4 changes completed, for 24 h so far
+
+Parked:
+- Test CSV export against fixtures: provider quota exhausted until reset, goes on at Fri 01:00
+
+Decisions:
+- CSV delimiter: Use commas to match RFC 4180; the spreadsheet imports it correctly.
+
+## Providers
+
+- antigravity: not available until Fri 01:00: rate limit window
+- codex: paused: quota exhausted until Monday
+
+## Used
+
+- planet-express: 7 turns, 7 requests, 5,100 tokens in, 1,270 out

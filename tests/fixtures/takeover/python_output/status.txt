@@ -1,0 +1,13 @@
+┏━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ id                  ┃ objective                      ┃ state    ┃ tasks                                             ┃
+┡━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
+│ j-takeover-finished │ Document the release checklist │ FINISHED │ 3 COMPLETED                                       │
+│ j-takeover-active   │ Add CSV export to the report   │ ACTIVE   │ 1 READY, 1 RUNNING, 1 WAITING_QUOTA, 1 NEEDS_HELP │
+└─────────────────────┴────────────────────────────────┴──────────┴───────────────────────────────────────────────────┘
+Needs a person:
+┏━━━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ id         ┃ state      ┃ reason                                                       ┃
+┡━━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
+│ t-act-help │ NEEDS_HELP │ Tests failed: rounding rule for CHF amounts needs a decision │
+└────────────┴────────────┴──────────────────────────────────────────────────────────────┘
+Pull request https://github.com/example/takeover-app/pull/42 needs you: Review the migration and merge it on GitHub
