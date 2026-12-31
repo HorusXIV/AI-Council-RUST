@@ -38,3 +38,19 @@ test("elements never come from text", () => {
   assert.throws(() => el("div", { onclick: "x" }));
   assert.equal(el("p", { hidden: true, title: null }, "<b>", 5, null, [false, "x"]).textContent, "<b>5x");
 });
+
+test("queued or paused reviews show as awaiting review instead of busy", () => {
+  const { jobs, tasks } = sample();
+  // t-1 is switched to REVIEWING; its child t-3 is a READY review (not yet running)
+  tasks[0].state = "REVIEWING";
+  assert.deepEqual(logic.taskStatus(tasks[0], tasks), { text: "Awaiting review", tone: "wait" });
+  assert.equal(logic.parts(jobs[0], tasks).busy, 0);
+  assert.deepEqual([logic.pipeline(tasks, "j-1").reviewing, logic.pipeline(tasks, "j-1").awaitingReview], [0, 1]);
+
+  // Once the child review is actually RUNNING, it is actively In review and busy
+  tasks[2].state = "RUNNING";
+  tasks[2].agent_id = "rosa";
+  assert.deepEqual(logic.taskStatus(tasks[0], tasks), { text: "In review", tone: "busy" });
+  assert.equal(logic.parts(jobs[0], tasks).busy, 1);
+  assert.deepEqual([logic.pipeline(tasks, "j-1").reviewing, logic.pipeline(tasks, "j-1").awaitingReview], [1, 0]);
+});

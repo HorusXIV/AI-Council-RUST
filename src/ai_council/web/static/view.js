@@ -8,7 +8,10 @@
 // A time that must keep running is <span data-since="<unix seconds>">; app.js fills in the text, such as "3 min".
 
 import { el, linkable } from "./el.js";
-import { clock, compact, duration, ended, internal, label, needsYou, parts, plural, role, tone, visible } from "./logic.js";
+import {
+  activeReview, avatar, chatMessages, clock, compact, duration, ended, internal, label, needsYou, parts, pipeline,
+  plural, role, taskStatus, tone, visible,
+} from "./logic.js";
 
 const firstLine = (text) => text.split(/\r?\n/)[0];
 
@@ -46,16 +49,30 @@ function messageItem(message, findTask) {
   );
 }
 
+function taskMark(task, tasks) {
+  const status = taskStatus(task, tasks);
+  return el("span", { class: `state ${status.tone}` }, status.text);
+}
+
 function taskRow(state, task) {
-  const worker = state.workers.find((w) => w.task_id === task.id);
-  const since = task.state === "RUNNING" ? (worker?.since ?? null) : null;
-  const t = tone(task.state);
-  const showWhy = task.reason && (t === "bad" || t === "wait" || task.state === "READY");
+  const review = activeReview(task, state.tasks);
+  const activeTaskId = review ? review.id : task.id;
+  const worker = state.workers.find((w) => w.task_id === activeTaskId);
+  const since = (task.state === "RUNNING" || review) ? (worker?.since ?? null) : null;
+  const status = taskStatus(task, state.tasks);
+  const showWhy = task.reason && (status.tone === "bad" || status.tone === "wait" || task.state === "READY");
+  const waitingOn = task.state === "WAITING_DEPENDENCY" && task.depends_on?.length
+    ? `waits on ${task.depends_on.length}`
+    : null;
+  const who = review ? review.agent_id : (task.state === "REVIEWING" ? null : task.agent_id);
   return el("button", { class: "task", "data-open": task.id, vars: { "--depth": task.depth } },
-    stateMark(task.state),
+    taskMark(task, state.tasks),
     el("span", { class: "title" }, task.title),
-    task.agent_id || since != null
-      ? el("span", { class: "quiet" }, task.agent_id, since != null ? [" ", timeSpan(since, state.now)] : null)
+    who || since != null || waitingOn
+      ? el("span", { class: "quiet" },
+        who,
+        since != null ? [" ", timeSpan(since, state.now)] : null,
+        !who && waitingOn ? waitingOn : null)
       : null,
     showWhy ? el("div", { class: "quiet why" }, firstLine(task.reason)) : null,
   );
@@ -196,7 +213,10 @@ export function jobs(state, selected) {
         "data-job": on ? "" : job.id,
         "aria-pressed": on ? "true" : "false",
       },
-        el("div", { class: "quiet" }, job.project),
+        el("div", { class: "quiet job-meta" },
+          el("span", null, job.project),
+          job.mode ? el("span", { class: "badge" }, job.mode) : null,
+          job.state === "ACTIVE" ? timeSpan(job.created_at, state.now) : null),
         el("strong", null, job.objective),
         el("div", { class: "bar" },
           progress.done ? el("i", { class: "good", vars: { "flex-grow": progress.done } }) : null,
@@ -235,32 +255,64 @@ export function tasks(state, filter) {
   return out;
 }
 
-/** The desks: a <div class="desks"> with one <article class="desk"> per worker, busy ones (also class "busy") first,
- *  each group in the given order. A desk shows .name with the id in <strong> and, at the right, for busy ones the
- *  data-since span; the role (class "quiet", through `role`); for busy ones the title of their task as a data-open
- *  button of class "link" and a line of class "quiet" such as "12 requests, 48.2K tokens"; for free ones "Free"
- *  (class "quiet") and, if they have unread messages, "2 unread messages". Extra workers have the word "extra" after
- *  their role: "junior developer, extra". */
+const WORKER_GROUPS = [
+  ["Architects & Reviewers", new Set(["chief_architect", "senior_reviewer", "research_consultant"])],
+  ["Senior Engineers", new Set(["senior_engineer"])],
+  ["Juniors", null],
+];
+
+function workerGroup(roleName) {
+  for (const [title, roles] of WORKER_GROUPS) {
+    if (roles === null || roles.has(roleName)) return title;
+  }
+  return "Juniors";
+}
+
+function deskCard(state, w) {
+  const isBusy = Boolean(w.task_id);
+  const task = w.task_id ? state.tasks.find((t) => t.id === w.task_id) : null;
+  const meta = [w.provider, w.model].filter(Boolean).join(" · ");
+  const turns = w.turns ? ` · ${plural(w.turns, "turn")} (24h)` : "";
+  return el("article", { class: isBusy ? "desk busy" : w.on_break ? "desk coffee" : "desk" },
+    el("div", { class: "name" },
+      el("strong", null, w.id),
+      isBusy && w.since != null ? timeSpan(w.since, state.now) : null,
+    ),
+    el("div", { class: "quiet" }, role(w.role) + (w.extra ? ", extra" : "")),
+    meta ? el("div", { class: "quiet desk-model" }, `${meta}${turns}`) : null,
+    isBusy
+      ? [
+        task ? el("button", { class: "link", "data-open": task.id }, task.title) : null,
+        el("div", { class: "quiet" }, `${plural(w.requests, "request")}, ${compact(w.tokens)} tokens`),
+      ]
+      : [
+        el("div", { class: "quiet" }, "Free"),
+        w.on_break ? el("div", { class: "quiet coffee-tag" }, "On coffee break") : null,
+        w.unread ? el("div", { class: "quiet" }, plural(w.unread, "unread message")) : null,
+      ],
+  );
+}
+
+/** The desks grouped by tier (Architects & Reviewers, Senior Engineers, Juniors), with busy workers first in each
+ *  group. When only one group is present, renders a single <div class="desks"> without extra headings. */
 export function workers(state) {
   const busy = (w) => Boolean(w.task_id);
-  const ordered = [...state.workers.filter(busy), ...state.workers.filter((w) => !busy(w))];
-  return el("div", { class: "desks" }, ordered.map((w) => {
-    const task = w.task_id ? state.tasks.find((t) => t.id === w.task_id) : null;
-    return el("article", { class: busy(w) ? "desk busy" : "desk" },
-      el("div", { class: "name" },
-        el("strong", null, w.id),
-        busy(w) && w.since != null ? timeSpan(w.since, state.now) : null,
+  const orderGroup = (list) => [...list.filter(busy), ...list.filter((w) => !busy(w))];
+  const buckets = new Map(WORKER_GROUPS.map(([title]) => [title, []]));
+  for (const w of state.workers) buckets.get(workerGroup(w.role)).push(w);
+  const present = [...buckets.entries()].filter(([, list]) => list.length > 0);
+  if (present.length <= 1) {
+    return el("div", { class: "desks" }, orderGroup(state.workers).map((w) => deskCard(state, w)));
+  }
+  return el("div", { class: "desk-groups" }, present.map(([title, list]) => {
+    const ordered = orderGroup(list);
+    const active = ordered.filter(busy).length;
+    return el("div", { class: "desk-group" },
+      el("div", { class: "desk-group-head" },
+        el("h3", null, title),
+        el("span", { class: "quiet" }, `${active} / ${ordered.length} busy`),
       ),
-      el("div", { class: "quiet" }, role(w.role) + (w.extra ? ", extra" : "")),
-      busy(w)
-        ? [
-          task ? el("button", { class: "link", "data-open": task.id }, task.title) : null,
-          el("div", { class: "quiet" }, `${plural(w.requests, "request")}, ${compact(w.tokens)} tokens`),
-        ]
-        : [
-          el("div", { class: "quiet" }, "Free"),
-          w.unread ? el("div", { class: "quiet" }, plural(w.unread, "unread message")) : null,
-        ],
+      el("div", { class: "desks" }, ordered.map((w) => deskCard(state, w))),
     );
   }));
 }
@@ -284,6 +336,14 @@ export function providers(state) {
       ? "–"
       : `${p.in_flight} of ${p.limit}${p.waiting ? `, ${p.waiting} waiting` : ""}`;
     const action = p.state === "paused" ? ["resume", "Resume"] : ["pause", "Pause"];
+    const caps = [
+      p.max_usage != null ? `cap ${Math.round(p.max_usage * 100)}%` : null,
+      p.max_per_day != null ? `${p.max_per_day} turns/24h` : null,
+    ].filter(Boolean);
+    const subLines = [
+      ...(p.left ?? []).map((line) => el("div", null, line)),
+      caps.length ? el("div", { class: "quiet" }, caps.join(" · ")) : null,
+    ].filter(Boolean);
     return el("tr", null,
       el("td", null, p.name),
       el("td", null,
@@ -294,7 +354,7 @@ export function providers(state) {
       el("td", null, speed(p.speed)),
       el("td", null, speed(p.normal_speed)),
       el("td", null, `${plural(p.requests_24h, "request")}, ${compact(p.tokens_24h)} tokens`),
-      el("td", null, p.left?.length ? p.left.map((line) => el("div", null, line)) : "–"),
+      el("td", null, subLines.length ? subLines : "–"),
       el("td", null, el("button", { "data-action": action[0], "data-id": p.name }, action[1])),
     );
   });
@@ -316,6 +376,264 @@ export function messages(state, job) {
   if (!shown.length) return el("p", { class: "empty" }, "No messages yet.");
   const findTask = (id) => state.tasks.find((task) => task.id === id);
   return el("ul", { class: "feed" }, shown.map((message) => messageItem(message, findTask)));
+}
+
+/** Overview KPI cards: active workers, live task pipeline breakdown, 24h throughput, and chat/decisions counts. */
+export function summary(state, job = null) {
+  if (!state.jobs.length && !state.tasks.length && !state.messages.length) return null;
+  const busyWorkers = state.workers.filter((w) => w.task_id);
+  const extras = busyWorkers.filter((w) => w.extra).length;
+  const pipe = pipeline(state.tasks, job);
+  const totalReq = state.providers.reduce((sum, p) => sum + (p.requests_24h || 0), 0);
+  const totalTok = state.providers.reduce((sum, p) => sum + (p.tokens_24h || 0), 0);
+  const speeds = state.providers.map((p) => p.speed).filter((s) => typeof s === "number");
+  const liveSpeed = speeds.length ? `${Math.round(Math.max(...speeds))} tok/s` : "idle";
+  const allChat = chatMessages(state.messages, { job, mode: "all" });
+  const botChat = chatMessages(state.messages, { job, mode: "bots" });
+  const decisionsCount = (state.decisions ?? []).filter((d) => !job || d.job_id === job).length;
+
+  const pills = [
+    ["working", "Working", "busy"],
+    ["checking", "Checking", "busy"],
+    ["reviewing", "In review", "busy"],
+    ["awaitingReview", "Awaiting review", "wait"],
+    ["ready", "Ready", "off"],
+    ["waiting", "Waiting", "wait"],
+    ["done", "Done", "good"],
+    ["stuck", "Stuck", "bad"],
+  ].filter(([key]) => pipe[key] > 0)
+    .map(([key, name, t]) => el("span", { class: `pill ${t}` }, `${pipe[key]} ${name}`));
+
+  return el("div", { class: "kpis" },
+    el("div", { class: "kpi" },
+      el("div", { class: "quiet" }, "Active workers"),
+      el("strong", null, `${busyWorkers.length} / ${state.workers.length}`),
+      el("div", { class: "quiet" }, extras ? `includes ${plural(extras, "extra worker")}` : "configured staff"),
+    ),
+    el("div", { class: "kpi kpi-wide" },
+      el("div", { class: "quiet" }, `Task pipeline (${pipe.total} total)`),
+      el("div", { class: "pills" }, pills.length ? pills : el("span", { class: "quiet" }, "No active tasks")),
+    ),
+    el("div", { class: "kpi" },
+      el("div", { class: "quiet" }, "Models (24h)"),
+      el("strong", null, `${compact(totalTok)} tokens`),
+      el("div", { class: "quiet" }, `${plural(totalReq, "request")} · ${liveSpeed}`),
+    ),
+    el("div", { class: "kpi" },
+      el("div", { class: "quiet" }, "Communication"),
+      el("strong", null, plural(allChat.length, "message")),
+      el("div", { class: "quiet" }, `${plural(botChat.length, "bot-to-bot")} · ${plural(decisionsCount, "decision")}`),
+    ),
+  );
+}
+
+/** Button to start or end a 5-minute coffee break among idle non-supervisor agents. */
+export function coffeeControl(state) {
+  if (state.office.state === "stopped") return null;
+  if (state.coffee?.active) {
+    return el("button", { type: "button", class: "coffee-btn active", "data-action": "end_coffee_break" }, "End break");
+  }
+  return el("button", { type: "button", class: "coffee-btn", "data-action": "coffee_break" }, "Coffee break");
+}
+
+/** Live banner above the chat when agents are on a coffee break, or null otherwise. */
+export function coffeeBanner(state) {
+  const c = state.coffee;
+  if (!c?.active) return null;
+  const who = (c.participants ?? []).join(", ");
+  const left = c.until != null ? `${duration(Math.max(0, c.until - state.now))} left` : null;
+  return el("div", { class: "coffee-bar" },
+    el("strong", null, "Coffee break"),
+    who ? el("span", { class: "quiet" }, who) : null,
+    c.until != null ? el("span", { class: "quiet coffee-left", "data-until": c.until }, left) : null,
+  );
+}
+
+/** Group-chat style conversation window showing bots talking directly to each other (and to the person), oldest first
+ *  so newest messages appear at the bottom like a chat room. */
+export function chat(state, { job = null, mode = "all" } = {}) {
+  const shown = chatMessages(state.messages, { job, mode, coffee: state.coffee });
+  if (!shown.length) {
+    const empty = mode === "coffee"
+      ? "No coffee break chatter yet. Start a coffee break to let idle bots chat."
+      : mode === "bots"
+        ? "No bot-to-bot messages yet."
+        : mode === "open"
+          ? "No open or unread messages."
+          : "No messages yet.";
+    return el("p", { class: "empty" }, empty);
+  }
+  const byId = new Map(state.messages.map((m) => [m.id, m]));
+  const findTask = (id) => (id ? state.tasks.find((t) => t.id === id) : null);
+  const roleOf = (id) => {
+    const worker = state.workers.find((w) => w.id === id || id.startsWith(`${w.id}-`));
+    return worker ? role(worker.role) : null;
+  };
+  const typeTone = {
+    blocker: "bad",
+    answer: "good",
+    review_request: "busy",
+    question: "wait",
+    decision: "good",
+    coffee_break: "coffee",
+  };
+
+  return el("ol", { class: "chat-log" }, shown.map((m) => {
+    const av = avatar(m.sender);
+    const mine = m.sender === "human";
+    const system = m.sender === "orchestrator";
+    const parent = m.reply_to ? byId.get(m.reply_to) : null;
+    const task = findTask(m.task_id);
+    const senderRole = roleOf(m.sender);
+    const unread = !m.read && m.recipient !== "human";
+    const refs = (m.refs ?? []).slice(0, 6);
+    const extraRefs = Math.max(0, (m.refs ?? []).length - refs.length);
+    const cls = mine ? "chat-msg mine" : m.coffee ? "chat-msg coffee" : system ? "chat-msg system" : "chat-msg";
+    return el("li", { class: cls, "data-msg": m.id },
+      !mine ? el("span", { class: `avatar av-${av.slot}`, title: m.sender, "aria-hidden": "true" }, av.initials) : null,
+      el("div", { class: "chat-bubble" },
+        el("div", { class: "chat-head" },
+          el("strong", { class: "chat-sender" }, m.sender),
+          senderRole ? el("span", { class: "quiet" }, senderRole) : null,
+          el("span", { class: "chat-arrow", "aria-hidden": "true" }, "→"),
+          el("span", { class: "chat-recipient" }, m.recipient),
+          el("span", { class: `tag ${typeTone[m.type] ?? "off"}` }, m.coffee ? "coffee break" : role(m.type)),
+          unread ? el("span", { class: "chat-unread", title: "Unread" }, "unread") : null,
+          el("span", { class: "quiet chat-time" }, clock(m.at)),
+        ),
+        parent
+          ? el("blockquote", { class: "chat-quote" },
+            el("strong", null, `↩ ${parent.sender}: `),
+            firstLine(parent.body).slice(0, 140),
+          )
+          : null,
+        el("div", { class: "chat-body" }, m.body),
+        task || m.evidence === "observed" || refs.length
+          ? el("div", { class: "chat-foot" },
+            task ? el("button", { class: "link chat-task", "data-open": task.id }, task.title) : null,
+            m.evidence === "observed" ? el("span", { class: "badge" }, "observed") : null,
+            refs.map((ref) => el("code", { class: "ref" }, ref)),
+            extraRefs ? el("span", { class: "quiet" }, `+${extraRefs} more`) : null,
+          )
+          : null,
+      ),
+    );
+  }));
+}
+
+/** Quick message composer at the bottom of the Office Chat for chiming into an active task. */
+export function chatComposer(state, job = null) {
+  const openTasks = state.tasks.filter(
+    (t) => (!job || t.job_id === job) && !ended(t.state) && !internal(t),
+  );
+  if (!openTasks.length || !state.workers.length) return null;
+  const recipients = state.workers.map((w) => w.id);
+  return el("div", { class: "compose chat-form" },
+    el("div", { class: "chat-targets" },
+      el("select", { name: "task", "aria-label": "Task" },
+        openTasks.map((t) => el("option", { value: t.id }, firstLine(t.title).slice(0, 70))),
+      ),
+      el("select", { name: "to", "aria-label": "Recipient" },
+        recipients.map((id) => el("option", { value: id }, id)),
+      ),
+    ),
+    el("div", { class: "chat-input-row" },
+      el("textarea", { "aria-label": "Message to the office", placeholder: "Send a note or guidance to a bot…" }),
+      el("button", { class: "main", "data-chat-send": true }, "Send"),
+    ),
+  );
+}
+
+/** Shared architectural decisions recorded by agents for the chosen job (or all). */
+export function decisions(state, job = null) {
+  const shown = (state.decisions ?? []).filter((d) => !job || d.job_id === job);
+  if (!shown.length) return el("p", { class: "empty" }, "No decisions recorded yet.");
+  const findTask = (id) => (id ? state.tasks.find((t) => t.id === id) : null);
+  return el("ul", { class: "decision-list" }, shown.map((d) => {
+    const task = findTask(d.task_id);
+    return el("li", { class: "decision-item" },
+      el("div", { class: "decision-head" },
+        el("strong", null, d.title),
+        el("span", { class: "quiet" }, `${d.author} · ${clock(d.at)}`),
+        task ? el("button", { class: "link", "data-open": task.id }, task.title) : null,
+      ),
+      el("div", { class: "body" }, d.body),
+    );
+  }));
+}
+
+/** Detailed staff roster table for the Chat & Staff tab. */
+export function staffTable(state) {
+  if (!state.workers.length) return el("p", { class: "empty" }, "No workers configured.");
+  const busy = (w) => Boolean(w.task_id);
+  const ordered = [...state.workers.filter(busy), ...state.workers.filter((w) => !busy(w))];
+  const head = ["Agent", "Role", "Model", "Status", "Current task", "24h turns", "Unread"];
+  const rows = ordered.map((w) => {
+    const task = w.task_id ? state.tasks.find((t) => t.id === w.task_id) : null;
+    const status = busy(w)
+      ? el("span", { class: "state busy" }, "Working")
+      : w.on_break
+        ? el("span", { class: "state wait" }, "Coffee break")
+        : el("span", { class: "state off" }, "Free");
+    const taskCell = busy(w) && task
+      ? [
+        el("button", { class: "link", "data-open": task.id }, task.title),
+        w.since != null ? el("div", { class: "quiet" }, [timeSpan(w.since, state.now), ` · ${plural(w.requests, "req")} · ${compact(w.tokens)} tok`]) : null,
+      ]
+      : "–";
+    return el("tr", null,
+      el("td", null, el("strong", null, w.id), w.extra ? el("span", { class: "quiet" }, " (extra)") : null),
+      el("td", null, role(w.role)),
+      el("td", { class: "mono" }, `${w.provider} / ${w.model}`),
+      el("td", null, status),
+      el("td", null, taskCell),
+      el("td", { class: "number" }, compact(w.turns)),
+      el("td", { class: "number" }, w.unread ? compact(w.unread) : "–"),
+    );
+  });
+  const tableEl = el("div", { class: "table" },
+    el("table", null,
+      el("thead", null, el("tr", null, head.map((name, i) => el("th", { class: i >= 5 ? "number" : null }, name)))),
+      el("tbody", null, rows),
+    ),
+  );
+  const withMemory = ordered.filter(
+    (w) => w.memory && (w.memory.past_work || w.memory.last_break || w.memory.recent_work?.length),
+  );
+  if (!withMemory.length) return tableEl;
+  const memSection = el("details", { class: "mem-peek", "data-keep-open": "mem-peek" },
+    el("summary", null, `Personal break-room memories (${plural(withMemory.length, "agent")} · never shared with work turns)`),
+    el("div", { class: "mem-list" }, withMemory.map((w) => el("div", { class: "mem-item" },
+      el("div", { class: "mem-head" },
+        el("strong", null, w.id),
+        el("span", { class: "quiet" }, role(w.role)),
+      ),
+      w.memory.past_work ? el("div", { class: "mem-block" },
+        el("div", { class: "mem-label" }, "Past work"),
+        el("div", { class: "mem-body" }, w.memory.past_work),
+      ) : null,
+      w.memory.recent_work?.length ? el("div", { class: "mem-block" },
+        el("div", { class: "mem-label" }, "Since last break"),
+        el("ul", { class: "mem-recent" }, w.memory.recent_work.map((line) => el("li", null, line))),
+      ) : null,
+      w.memory.last_break ? el("div", { class: "mem-block" },
+        el("div", { class: "mem-label" }, "Last break"),
+        el("div", { class: "mem-body" }, w.memory.last_break),
+      ) : null,
+    ))),
+  );
+  return el("div", { class: "staff-wrap" }, tableEl, memSection);
+}
+
+/** Concise one-line job filter indicator in the tab bar when a single job is selected. */
+export function jobFilterBar(state, selected) {
+  if (!selected) return null;
+  const job = state.jobs.find((j) => j.id === selected);
+  if (!job) return null;
+  return [
+    el("span", { class: "quiet" }, `Job: ${job.project}`),
+    el("button", { type: "button", class: "link", "data-job": "" }, "Show all"),
+  ];
 }
 
 /** A <ul class="feed"> of the events of the chosen job (or all; events without a job are always shown): the clock time
@@ -351,11 +669,11 @@ export function events(state, job) {
  *  - "Messages": like `messages` but without the title, and for tasks that have not ended a .compose <div> with a <textarea> (aria-label
  *    "Message about this task") and a button "Send" (data-write, data-to: the agent). Only if there is an agent.
  *  Every part with a heading is a <section> with an <h3>. */
-export function detail(found) {
+export function detail(found, tasks = null) {
   const task = found.task;
   const panels = [];
   panels.push(el("div", { class: "top" },
-    el("div", null, el("h2", null, task.title), stateMark(task.state)),
+    el("div", null, el("h2", null, task.title), taskMark(task, tasks)),
     el("button", { "data-close": true }, "Close"),
   ));
   if (task.reason) panels.push(el("div", { class: "reason" }, task.reason));
@@ -376,6 +694,12 @@ export function detail(found) {
   if (found.permitted_paths?.length) addFact("May change", found.permitted_paths);
   if (found.checks?.length) addFact("Checks", found.checks);
   if (found.acceptance_criteria?.length) addFact("Must be true", found.acceptance_criteria);
+  if (task.depends_on?.length) {
+    facts.push(el("dt", null, "Depends on"));
+    facts.push(el("dd", { class: "dep-links" },
+      task.depends_on.map((depId) => el("button", { class: "link", "data-open": depId }, depId)),
+    ));
+  }
   panels.push(el("dl", null, facts));
 
   if (found.specification) {
@@ -457,4 +781,197 @@ export function diff(patch) {
       : line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : null;
     return el("span", { class: cls }, line);
   }));
+}
+
+// Settings page. All values come from GET /api/settings; the form is read back by readSettingsForm for POST /api/settings.
+
+const CHECKBOX_VALUE = (node) => {
+  if (!node) return false;
+  if (typeof node.checked === "boolean") return node.checked;
+  const attr = node.getAttribute("checked");
+  return attr !== null && attr !== "false";
+};
+
+const INPUT_VALUE = (node) => {
+  if (!node) return "";
+  if (node.tag === "select" || node.tagName === "SELECT") {
+    if (typeof node.value === "string" && node.value) return node.value;
+    const attr = node.getAttribute("value");
+    if (attr !== null) return attr;
+    const chosen = [...node.querySelectorAll("option")].find((o) => o.getAttribute("selected") !== null);
+    if (chosen) return chosen.getAttribute("value") ?? chosen.textContent;
+    return "";
+  }
+  if (typeof node.value === "string") return node.value;
+  return node.getAttribute("value") ?? "";
+};
+
+const numberField = (label, name, value, extra = {}) => el("label", { class: "settings-field" },
+  el("span", null, label),
+  el("input", { type: "number", name, value: value ?? null, ...extra }),
+);
+
+const toggleField = (label, name, checked) => el("label", { class: "settings-field settings-check" },
+  el("input", { type: "checkbox", name, checked: checked ? true : null }),
+  el("span", null, label),
+);
+
+/** The settings form for `GET /api/settings` data, or a loading note while it is null. */
+export function settingsPanel(cfg) {
+  if (!cfg) return el("p", { class: "quiet" }, "Loading settings…");
+
+  const billingLabel = { subscription: "subscription", api: "API-billed", local: "local" };
+  const providerRows = (cfg.providers ?? []).map((provider) => {
+    const billing = provider.billing ?? provider.kind ?? "";
+    const subscription = billing === "subscription";
+    const quota = subscription
+      ? el("input", {
+        type: "number",
+        min: 10,
+        max: 95,
+        step: 5,
+        "aria-label": `Quota cap for ${provider.name}`,
+        "data-provider-usage": provider.name,
+        value: provider.max_usage != null ? Math.round(provider.max_usage * 100) : null,
+      })
+      : "–";
+    return el("tr", null,
+      el("td", null, el("strong", null, provider.name)),
+      el("td", null,
+        billingLabel[billing] ?? billing,
+        billing === "api" ? el("div", { class: "quiet" }, "API pay-as-you-go") : null,
+      ),
+      el("td", null, el("input", {
+        type: "checkbox",
+        "aria-label": `Enable ${provider.name}`,
+        "data-provider-enabled": provider.name,
+        checked: provider.enabled ? true : null,
+      })),
+      el("td", null, quota),
+      el("td", null, el("input", {
+        type: "number",
+        min: 1,
+        step: 1,
+        placeholder: "unlimited",
+        "aria-label": `Max turns per day for ${provider.name}`,
+        "data-provider-daily": provider.name,
+        value: provider.max_per_day ?? null,
+      })),
+    );
+  });
+
+  const providersSection = el("section", { class: "settings-section" },
+    el("h3", null, "Providers (Senior & External Activation)"),
+    el("div", { class: "table" },
+      el("table", null,
+        el("thead", null, el("tr", null,
+          ["Provider", "Type", "Enabled", "Quota cap (%)", "Max turns / 24h"].map((name) => el("th", null, name)),
+        )),
+        el("tbody", null, providerRows),
+      ),
+    ),
+  );
+
+  const modeSection = el("section", { class: "settings-section" },
+    el("h3", null, "Mode, Data & GitHub"),
+    el("div", { class: "settings-fields" },
+      el("label", { class: "settings-field" },
+        el("span", null, "Default mode"),
+        el("select", { name: "mode", value: cfg.mode },
+          (cfg.modes ?? []).map((mode) => el("option", {
+            value: mode,
+            selected: mode === cfg.mode ? true : null,
+          }, mode)),
+        ),
+      ),
+      toggleField("Allow FHNW Planet Express", "fhnw_allowed", cfg.fhnw_allowed),
+      toggleField("GitHub pull requests", "github.enabled", cfg.github?.enabled),
+      toggleField("Copilot reviews", "github.copilot", cfg.github?.copilot),
+      el("label", { class: "settings-field" },
+        el("span", null, "Copilot review effort"),
+        el("select", { name: "github.review_effort", value: cfg.github?.review_effort ?? "lite" },
+          ["lite", "balanced", "max"].map((effort) => el("option", {
+            value: effort,
+            selected: (cfg.github?.review_effort ?? "lite") === effort ? true : null,
+          }, effort)),
+        ),
+      ),
+    ),
+  );
+
+  const powerSection = el("section", { class: "settings-section" },
+    el("h3", null, "Concurrency, Batching & Power"),
+    el("div", { class: "settings-fields" },
+      numberField("Concurrent requests", "concurrency.requests", cfg.concurrency?.requests, { min: 1, step: 1 }),
+      numberField("Concurrent builds", "concurrency.builds", cfg.concurrency?.builds, { min: 1, max: 32, step: 1 }),
+      numberField("Review batch window (seconds)", "timing.review_batch_window", cfg.timing?.review_batch_window, { min: 0, step: 1 }),
+      numberField("Review batch size (tasks)", "timing.review_batch_size", cfg.timing?.review_batch_size, { min: 1, max: 10, step: 1 }),
+      toggleField("Keep computer awake while working", "computer.keep_awake", cfg.computer?.keep_awake),
+      toggleField("Also keep awake with lid closed", "computer.keep_awake_lid", cfg.computer?.keep_awake_lid),
+      numberField("Keep old job clones (days)", "computer.keep_days", cfg.computer?.keep_days, { min: 0.1, step: "any" }),
+    ),
+  );
+
+  return el("form", { class: "settings-form" },
+    el("div", { class: "settings-grid" }, providersSection, modeSection, powerSection),
+    el("div", { class: "settings-actions" },
+      el("button", { type: "button", class: "primary", "data-save-settings": true }, "Save settings"),
+      el("span", { class: "quiet" }, "Toggling providers requires restarting `ai-council serve`."),
+    ),
+  );
+}
+
+/** Read the rendered settings form back into the JSON payload expected by POST /api/settings. */
+export function readSettingsForm(form, cfg) {
+  const byName = (name) => form.querySelector(`[name="${name}"]`);
+  const attr = (node, name) => node?.getAttribute(name) ?? null;
+  const map = (selector, key) => new Map(
+    [...form.querySelectorAll(selector)].map((node) => [attr(node, key), node]),
+  );
+
+  const enabled = map("[data-provider-enabled]", "data-provider-enabled");
+  const usage = map("[data-provider-usage]", "data-provider-usage");
+  const daily = map("[data-provider-daily]", "data-provider-daily");
+  const names = new Set((cfg?.providers ?? []).map((p) => p.name));
+  for (const name of enabled.keys()) names.add(name);
+
+  const providers = {};
+  for (const name of names) {
+    const entry = { enabled: CHECKBOX_VALUE(enabled.get(name)) };
+    const usageNode = usage.get(name);
+    if (usageNode) {
+      const raw = INPUT_VALUE(usageNode);
+      if (raw !== "") entry.max_usage = Number(raw) / 100;
+    }
+    const dailyNode = daily.get(name);
+    if (dailyNode) {
+      const raw = INPUT_VALUE(dailyNode);
+      entry.max_per_day = raw === "" ? null : Number(raw);
+    }
+    providers[name] = entry;
+  }
+
+  return {
+    mode: INPUT_VALUE(byName("mode")),
+    fhnw_allowed: CHECKBOX_VALUE(byName("fhnw_allowed")),
+    providers,
+    concurrency: {
+      requests: Number(INPUT_VALUE(byName("concurrency.requests"))),
+      builds: Number(INPUT_VALUE(byName("concurrency.builds"))),
+    },
+    timing: {
+      review_batch_window: Number(INPUT_VALUE(byName("timing.review_batch_window"))),
+      review_batch_size: Number(INPUT_VALUE(byName("timing.review_batch_size"))),
+    },
+    github: {
+      enabled: CHECKBOX_VALUE(byName("github.enabled")),
+      copilot: CHECKBOX_VALUE(byName("github.copilot")),
+      review_effort: INPUT_VALUE(byName("github.review_effort")),
+    },
+    computer: {
+      keep_awake: CHECKBOX_VALUE(byName("computer.keep_awake")),
+      keep_awake_lid: CHECKBOX_VALUE(byName("computer.keep_awake_lid")),
+      keep_days: Number(INPUT_VALUE(byName("computer.keep_days"))),
+    },
+  };
 }
