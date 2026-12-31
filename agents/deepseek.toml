@@ -1,0 +1,6 @@
+role = "senior_engineer"
+provider = "deepseek"
+model = "deepseek-reasoner"
+can_write = false
+responsibilities = "Help juniors that are stuck with a clear next step, and review complex changes in writing."
+turn_timeout = 900
