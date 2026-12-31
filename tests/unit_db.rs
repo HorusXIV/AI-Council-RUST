@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -31,6 +31,48 @@ fn flag_rows(database: &Database) -> Result<Vec<(String, String, f64)>, DbError>
             )
         })
         .collect())
+}
+
+fn user_tables(conn: &Connection) -> Result<Vec<String>, rusqlite::Error> {
+    let mut statement = conn.prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+    )?;
+    let names = statement.query_map([], |row| row.get::<_, String>(0))?;
+    names.collect()
+}
+
+fn table_columns(conn: &Connection, table: &str) -> Result<Vec<String>, rusqlite::Error> {
+    let mut statement = conn.prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid")?;
+    let names = statement.query_map([table], |row| row.get::<_, String>(0))?;
+    names.collect()
+}
+
+fn table_rows(
+    conn: &Connection,
+    table: &str,
+    columns: &[String],
+) -> Result<Vec<Vec<Value>>, rusqlite::Error> {
+    let selected = columns
+        .iter()
+        .map(|column| format!("\"{}\"", column.replace('"', "\"\"")))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!(
+        "SELECT {selected} FROM \"{}\"",
+        table.replace('"', "\"\"")
+    );
+    let mut statement = conn.prepare(&sql)?;
+    let mut rows = statement.query([])?;
+    let mut result = Vec::new();
+    while let Some(row) = rows.next()? {
+        let mut values = Vec::with_capacity(columns.len());
+        for index in 0..columns.len() {
+            values.push(row.get::<_, Value>(index)?);
+        }
+        result.push(values);
+    }
+    result.sort_by_key(|row| format!("{row:?}"));
+    Ok(result)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -171,6 +213,16 @@ fn test_every_older_version_is_migrated_without_loss() -> Result<(), Box<dyn std
         old.execute_batch(SCHEMA)?;
         for (number, sql) in MIGRATIONS {
             if *number <= version {
+                if *number == 7 {
+                    let has_asked: i64 = old.query_row(
+                        "SELECT count(*) FROM pragma_table_info('pull_requests') WHERE name = 'asked'",
+                        [],
+                        |row| row.get(0),
+                    )?;
+                    if has_asked > 0 {
+                        continue;
+                    }
+                }
                 old.execute_batch(sql)?;
             }
         }
@@ -220,7 +272,69 @@ fn test_every_older_version_is_migrated_without_loss() -> Result<(), Box<dyn std
             .expect("asked column");
         assert_eq!(asked.get::<String>("type"), "REAL");
         assert_eq!(asked.get::<i64>("notnull"), 1);
+        for (table, column, default) in [
+            ("jobs", "github", "0"),
+            ("jobs", "copilot", "0"),
+            ("tasks", "spent_before", "0"),
+            ("milestones", "reason", "''"),
+        ] {
+            let info = upgraded
+                .one(
+                    "SELECT dflt_value FROM pragma_table_info(?) WHERE name = ?",
+                    &[&table, &column],
+                )?
+                .unwrap_or_else(|| panic!("version {version}: missing {table}.{column}"));
+            assert_eq!(
+                info.get::<Option<String>>("dflt_value").as_deref(),
+                Some(default),
+                "version {version}: default of {table}.{column}"
+            );
+        }
     }
+    Ok(())
+}
+
+#[test]
+fn opens_a_version_seven_database_and_keeps_its_rows() -> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let path = folder.path().join("office.db");
+    let sql = fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/takeover/office.sql"
+    ))?;
+    let conn = Connection::open(&path)?;
+    conn.execute_batch(&sql)?;
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    assert_eq!(version, 7, "fixture schema version");
+    let mut before: BTreeMap<String, (Vec<String>, Vec<Vec<Value>>)> = BTreeMap::new();
+    for table in user_tables(&conn)? {
+        let columns = table_columns(&conn, &table)?;
+        let rows = table_rows(&conn, &table, &columns)?;
+        before.insert(table, (columns, rows));
+    }
+    conn.close().map_err(|(_, error)| error)?;
+
+    let database = Database::open(&path)?;
+    assert_eq!(
+        database.value::<i64>("PRAGMA user_version", &[])?,
+        Some(SCHEMA_VERSION)
+    );
+    for (table, (columns, rows)) in &before {
+        let current = table_rows(database.conn(), table, columns)?;
+        assert_eq!(&current, rows, "table {table}");
+    }
+    assert!(!before["jobs"].1.is_empty(), "jobs are not empty");
+    assert!(!before["tasks"].1.is_empty(), "tasks are not empty");
+    let names: HashSet<String> = user_tables(database.conn())?.into_iter().collect();
+    assert!(names.contains("milestones"), "milestones table exists");
+    assert_eq!(
+        database.value::<i64>("SELECT count(*) FROM milestones", &[])?,
+        Some(0)
+    );
+    assert!(
+        database.all("PRAGMA foreign_key_check", &[])?.is_empty(),
+        "foreign key check"
+    );
     Ok(())
 }
 
@@ -229,7 +343,9 @@ fn test_a_newer_schema_gives_the_python_error() -> Result<(), Box<dyn std::error
     let folder = tempfile::tempdir()?;
     let path = folder.path().join("newer.db");
     let database = Database::open(&path)?;
-    database.conn().execute_batch("PRAGMA user_version = 8")?;
+    database
+        .conn()
+        .execute_batch(&format!("PRAGMA user_version = {}", SCHEMA_VERSION + 1))?;
     database.close()?;
     let error = match Database::open(&path) {
         Ok(_) => panic!("newer schema opened"),
@@ -237,7 +353,11 @@ fn test_a_newer_schema_gives_the_python_error() -> Result<(), Box<dyn std::error
     };
     assert_eq!(
         error.to_string(),
-        format!("{} was written by a newer AI-Council (schema 8)", path.display())
+        format!(
+            "{} was written by a newer AI-Council (schema {})",
+            path.display(),
+            SCHEMA_VERSION + 1
+        )
     );
     Ok(())
 }
