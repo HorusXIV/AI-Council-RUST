@@ -5,10 +5,12 @@
 
 use std::cmp::Ordering;
 use std::io::{self, Write};
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::{Local, TimeZone};
+use nix::sys::signal::{sigaction, SaFlags, SigAction, SigHandler, SigSet, Signal};
 use unicode_width::UnicodeWidthChar;
 
 use crate::cli::views::ago;
@@ -569,17 +571,49 @@ fn current(
     Ok(screen_with(&state, height, options))
 }
 
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_interrupt(_signal: i32) {
+    INTERRUPTED.store(true, AtomicOrdering::SeqCst);
+}
+
 /// Shows the office until the person presses Ctrl-C, or once if nobody looks at a terminal.
+///
+/// On a terminal Ctrl-C is caught so that the alternate screen and the cursor are restored before returning.
 pub fn watch(
     db: &std::rc::Rc<Database>,
     settings: &Settings,
     out: &mut dyn Write,
     options: &WatchOptions,
 ) -> Result<(), WatchError> {
-    watch_with_sleep(db, settings, out, options, &mut |seconds| {
-        thread::sleep(Duration::from_secs_f64(seconds.max(0.0)));
-        Ok(())
-    })
+    if !options.terminal {
+        return watch_with_sleep(db, settings, out, options, &mut |_seconds| Ok(()));
+    }
+    INTERRUPTED.store(false, AtomicOrdering::SeqCst);
+    let action = SigAction::new(
+        SigHandler::Handler(on_interrupt),
+        SaFlags::empty(),
+        SigSet::empty(),
+    );
+    let previous = unsafe { sigaction(Signal::SIGINT, &action) }
+        .map_err(|error| io::Error::from_raw_os_error(error as i32))?;
+    let result = watch_with_sleep(db, settings, out, options, &mut |seconds| {
+        let deadline = Instant::now() + Duration::from_secs_f64(seconds.max(0.0));
+        loop {
+            if INTERRUPTED.load(AtomicOrdering::SeqCst) {
+                return Err(WatchError::Interrupted);
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return Ok(());
+            }
+            thread::sleep((deadline - now).min(Duration::from_millis(50)));
+        }
+    });
+    unsafe {
+        let _ = sigaction(Signal::SIGINT, &previous);
+    }
+    result
 }
 
 pub fn watch_with_sleep(
