@@ -19,6 +19,7 @@ fhnw_allowed = true
 low = "none"
 medium = "peer"
 advice = true
+extensions = 2
 accept = false
 rescues = 2
 restarts = 2
@@ -63,6 +64,7 @@ builds = 4     # checks at the same time
 
 [computer]
 keep_awake = true   # it does not fall asleep by itself while agents work, unless it runs on battery
+keep_awake_lid = false   # opt-in: also inhibit lid-switch suspend while working on mains (desktop power manager may override)
 keep_days = 14   # then the clones of finished jobs are removed, but never a result that was not delivered yet
 
 [providers.planet-express]
@@ -84,18 +86,43 @@ ocr = "glm-ocr"   # reads scanned pages for `ai-council read`
 kind = "claude"
 reach = "external"
 enabled = false
-max_per_day = 25   # turns in 24 hours, so that your own work has something left
+max_usage = 0.90   # stop at 90% of any reported quota window (5h/weekly), leaving headroom for your own work
+# max_per_day = 25 # optional hard cap on turns in 24 hours
 
 [providers.codex]
 kind = "codex"
 reach = "external"
 enabled = false
-max_per_day = 25
+max_usage = 0.90
 
 [providers.antigravity]   # Gemini, with a Google subscription
 kind = "antigravity"
 reach = "external"
 enabled = false
+allowance_prefix = "gemini"
+max_usage = 0.90
+
+[providers.antigravity-3p]   # Third-party models via Antigravity (e.g. Claude), separate 3p quota bucket
+kind = "antigravity"
+reach = "external"
+enabled = false
+allowance_prefix = "3p"
+max_usage = 0.90
+
+[providers.grok]   # xAI Grok via the official subscription CLI (`grok`, Grok Build)
+kind = "grok"
+reach = "external"
+enabled = false
+max_usage = 0.90
+
+# DeepSeek has no monthly subscription and bills per API token; this is a written, tool-free API adapter.
+[providers.deepseek]
+kind = "openai_api"
+reach = "external"
+enabled = false
+base_url = "https://api.deepseek.com/v1"
+api_key_file = "~/.config/opencode/secrets/deepseek.key"
+models = ["deepseek-reasoner", "deepseek-chat"]
 max_per_day = 25
 
 [github]   # for projects with `--data external_allowed`; `run --github` and `--copilot` decide for a single job

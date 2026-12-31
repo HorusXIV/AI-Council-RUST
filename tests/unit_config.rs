@@ -182,22 +182,7 @@ fn more_risk_is_never_reviewed_less() {
     }
 }
 
-#[test]
-fn the_default_mode_is_the_one_that_is_shipped() {
-    let text = fs::read_to_string(project_root().join("config/default.toml"))
-        .expect("read default.toml");
-    let shipped: Value = toml::from_str(&text).expect("parse default.toml");
-    assert_eq!(
-        keys(shipped["modes"].as_object().expect("modes")),
-        ["automatic", "economy", "balanced", "quality"]
-    );
-    assert_eq!(shipped["mode"], json!("automatic"));
-    let balanced: Mode = parse(shipped["modes"]["balanced"].clone()).expect("balanced mode");
-    assert_eq!(balanced, BALANCED);
-}
-
-#[test]
-fn shipped_configuration_and_agents_load() {
+fn shipped_root() -> tempfile::TempDir {
     let shipped = project_root();
     let isolated = tempfile::tempdir().expect("create isolated root");
     fs::create_dir_all(isolated.path().join("config")).expect("create config");
@@ -224,6 +209,117 @@ fn shipped_configuration_and_agents_load() {
             .expect("copy agent");
         }
     }
+    isolated
+}
+
+#[test]
+fn the_default_mode_is_the_one_that_is_shipped() {
+    let text = fs::read_to_string(project_root().join("config/default.toml"))
+        .expect("read default.toml");
+    let shipped: Value = toml::from_str(&text).expect("parse default.toml");
+    assert_eq!(
+        keys(shipped["modes"].as_object().expect("modes")),
+        ["automatic", "economy", "balanced", "quality"]
+    );
+    assert_eq!(shipped["mode"], json!("automatic"));
+    let balanced: Mode = parse(shipped["modes"]["balanced"].clone()).expect("balanced mode");
+    assert_eq!(balanced, BALANCED);
+    let automatic: Mode =
+        parse(shipped["modes"]["automatic"].clone()).expect("automatic mode");
+    assert_eq!(automatic.extensions, 2);
+}
+
+#[test]
+fn loads_the_bundled_configuration_with_all_agents() {
+    let isolated = shipped_root();
+    let root = isolated.path().to_path_buf();
+    let settings = load(Some(&root)).expect("load shipped configuration");
+    let agents = settings.agents.keys().cloned().collect::<Vec<_>>();
+    assert_eq!(
+        agents,
+        [
+            "ada", "ben", "deepseek", "emil", "grace", "grok", "hugo", "iris", "kurt",
+            "linus", "nora", "otto", "rosa", "vera"
+        ]
+    );
+    for name in ["hugo", "grok", "deepseek", "iris"] {
+        assert!(settings.agents.contains_key(name), "{name}");
+    }
+    for agent in settings.agents.values() {
+        assert!(
+            settings.providers.contains_key(&agent.provider),
+            "{}: unknown provider {}",
+            agent.id,
+            agent.provider
+        );
+    }
+
+    let hugo = settings.agents.get("hugo").expect("hugo");
+    assert_eq!(hugo.role, Role::SeniorEngineer);
+    assert_eq!(hugo.provider, "antigravity-3p");
+    assert_eq!(hugo.model, "claude-sonnet-5-5-high");
+    assert!(!hugo.can_write);
+    assert_eq!(
+        hugo.responsibilities,
+        "Help juniors that are stuck with a clear next step, and plan if the chief architect cannot."
+    );
+    assert_eq!(hugo.turn_timeout, 900);
+
+    let grok = settings.agents.get("grok").expect("grok");
+    assert_eq!(grok.role, Role::SeniorReviewer);
+    assert_eq!(grok.provider, "grok");
+    assert_eq!(grok.model, "default");
+    assert!(!grok.can_write);
+    assert_eq!(
+        grok.responsibilities,
+        "Review risky changes for correctness, security and data loss. Report only what goes wrong and when."
+    );
+    assert_eq!(grok.turn_timeout, 900);
+
+    let deepseek = settings.agents.get("deepseek").expect("deepseek");
+    assert_eq!(deepseek.role, Role::SeniorEngineer);
+    assert_eq!(deepseek.provider, "deepseek");
+    assert_eq!(deepseek.model, "deepseek-reasoner");
+    assert!(!deepseek.can_write);
+    assert_eq!(
+        deepseek.responsibilities,
+        "Help juniors that are stuck with a clear next step, and review complex changes in writing."
+    );
+    assert_eq!(deepseek.turn_timeout, 900);
+
+    let iris = settings.agents.get("iris").expect("iris");
+    assert_eq!(iris.role, Role::JuniorReviewer);
+    assert_eq!(iris.provider, "planet-express");
+    assert_eq!(iris.model, "dsv41-flash");
+    assert!(!iris.can_write);
+    assert_eq!(iris.tools, ["read"]);
+    assert_eq!(
+        iris.responsibilities,
+        "Review changes against their contract. Report only problems you can point to in the code."
+    );
+    assert_eq!(iris.turn_timeout, 1800);
+
+    assert_eq!(settings.build_sandbox, None);
+    assert_eq!(settings.build_limits(), settings.sandbox);
+    assert_eq!(settings.timing.review_batch_window, 45.0);
+    assert_eq!(settings.timing.review_batch_size, 4);
+    assert!(!settings.computer.keep_awake_lid);
+    for name in ["claude", "codex", "antigravity", "antigravity-3p", "grok"] {
+        assert_eq!(
+            settings.providers.get(name).expect(name).max_usage,
+            Some(0.90),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        settings.providers.get("deepseek").expect("deepseek").max_usage,
+        None
+    );
+}
+
+#[test]
+fn shipped_configuration_and_agents_load() {
+    let isolated = shipped_root();
     let root = isolated.path().to_path_buf();
     let settings = load(Some(&root)).expect("load shipped configuration");
     assert_eq!(settings.root, root);
@@ -232,7 +328,15 @@ fn shipped_configuration_and_agents_load() {
     assert_eq!(settings.slice, "aicouncil.slice");
     assert_eq!(
         settings.providers.keys().cloned().collect::<Vec<_>>(),
-        ["planet-express", "claude", "codex", "antigravity"]
+        [
+            "planet-express",
+            "claude",
+            "codex",
+            "antigravity",
+            "antigravity-3p",
+            "grok",
+            "deepseek"
+        ]
     );
     assert_eq!(
         settings.modes.keys().cloned().collect::<Vec<_>>(),
@@ -241,8 +345,8 @@ fn shipped_configuration_and_agents_load() {
     assert_eq!(
         settings.agents.keys().cloned().collect::<Vec<_>>(),
         [
-            "ada", "ben", "emil", "grace", "iris", "kurt", "linus", "nora", "otto", "rosa",
-            "vera"
+            "ada", "ben", "deepseek", "emil", "grace", "grok", "hugo", "iris", "kurt",
+            "linus", "nora", "otto", "rosa", "vera"
         ]
     );
     assert_eq!(settings.concurrency, Concurrency::default());
@@ -302,21 +406,39 @@ fn shipped_configuration_and_agents_load() {
     assert_eq!(planet.max_per_day, None);
     assert_eq!(planet.max_usage, None);
     assert_eq!(planet.allowance_prefix, None);
-    for name in ["claude", "codex", "antigravity"] {
+    for (name, kind, expected_prefix) in [
+        ("claude", "claude", None),
+        ("codex", "codex", None),
+        ("antigravity", "antigravity", Some("gemini")),
+        ("antigravity-3p", "antigravity", Some("3p")),
+        ("grok", "grok", None),
+    ] {
         let provider = settings.providers.get(name).expect(name);
-        assert_eq!(provider.kind, name);
+        assert_eq!(provider.kind, kind);
         assert_eq!(provider.reach, Reach::External);
         assert!(!provider.enabled);
         assert_eq!(provider.max_turns, Some(1));
-        assert_eq!(provider.max_per_day, Some(25));
-        assert_eq!(provider.max_usage, None);
-        let expected_prefix = if name == "antigravity" {
-            Some("gemini")
-        } else {
-            None
-        };
+        assert_eq!(provider.max_per_day, None);
+        assert_eq!(provider.max_usage, Some(0.90));
         assert_eq!(provider.allowance_prefix.as_deref(), expected_prefix);
     }
+    let deepseek = settings.providers.get("deepseek").expect("deepseek");
+    assert_eq!(deepseek.kind, "openai_api");
+    assert_eq!(deepseek.reach, Reach::External);
+    assert!(!deepseek.enabled);
+    assert_eq!(
+        deepseek.base_url.as_deref(),
+        Some("https://api.deepseek.com/v1")
+    );
+    assert_eq!(
+        deepseek.api_key_file.as_deref(),
+        Some("~/.config/opencode/secrets/deepseek.key")
+    );
+    assert_eq!(deepseek.models, ["deepseek-reasoner", "deepseek-chat"]);
+    assert_eq!(deepseek.max_turns, Some(1));
+    assert_eq!(deepseek.max_per_day, Some(25));
+    assert_eq!(deepseek.max_usage, None);
+    assert_eq!(deepseek.allowance_prefix, None);
 
     let balanced = settings.modes.get("balanced").expect("balanced");
     assert_eq!(*balanced, BALANCED);
@@ -325,6 +447,7 @@ fn shipped_configuration_and_agents_load() {
     assert_eq!(automatic.medium, ai_council::models::ReviewNeed::Peer);
     assert_eq!(automatic.rescues, 2);
     assert_eq!(automatic.restarts, 2);
+    assert_eq!(automatic.extensions, 2);
     assert_eq!(automatic.rounds, Some(1));
     assert!(automatic.alone);
     assert!(automatic.plan);
