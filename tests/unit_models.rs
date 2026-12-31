@@ -1055,6 +1055,11 @@ fn milestone_defaults_limits_and_round_trip() {
     bad["title"] = json!(" ");
     assert!(parse::<Milestone>(bad).is_ok());
 
+    for key in ["a".to_string(), "x".repeat(60)] {
+        let mut good = minimal.clone();
+        good["key"] = json!(key);
+        assert_eq!(parse::<Milestone>(good).unwrap().key, key);
+    }
     for key in ["", "a b", "a/b", &"x".repeat(61)] {
         let mut bad = minimal.clone();
         bad["key"] = json!(key);
