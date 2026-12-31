@@ -55,6 +55,10 @@
         "tasks"
       ],
       "contains": [
+        "t-act-ready READY",
+        "t-act-running RUNNING",
+        "t-act-help NEEDS_HELP",
+        "t-act-quota WAITING_QUOTA",
         "t-act-ready",
         "Add CSV exporter module",
         "READY",
@@ -92,6 +96,13 @@
         "--all"
       ],
       "contains": [
+        "t-fin-impl COMPLETED",
+        "t-fin-test COMPLETED",
+        "t-fin-doc COMPLETED",
+        "t-act-ready READY",
+        "t-act-running RUNNING",
+        "t-act-help NEEDS_HELP",
+        "t-act-quota WAITING_QUOTA",
         "t-fin-impl",
         "Implement release checklist command",
         "COMPLETED",

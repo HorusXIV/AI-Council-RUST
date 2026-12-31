@@ -206,13 +206,13 @@ fn load_office(root: &Path, source: &Path, base_commit: &str, facts: &Value) {
     .expect("point jobs at recreated source");
 }
 
-fn schema_snapshot(conn: &Connection) -> (i64, Vec<(String, String, String, String)>) {
+fn schema_snapshot(conn: &Connection) -> (i64, Vec<(String, String, String, i64, String)>) {
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .expect("read user_version");
     let mut statement = conn
         .prepare(
-            "SELECT type, name, tbl_name, coalesce(sql, '') FROM sqlite_master \
+            "SELECT type, name, tbl_name, rootpage, coalesce(sql, '') FROM sqlite_master \
              ORDER BY type, name",
         )
         .expect("prepare schema query");
@@ -222,7 +222,8 @@ fn schema_snapshot(conn: &Connection) -> (i64, Vec<(String, String, String, Stri
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, String>(4)?,
             ))
         })
         .expect("query schema")
@@ -241,8 +242,8 @@ fn compact(text: &str) -> String {
         .collect()
 }
 
-/// Joins the wrapped fragments of every table cell, so a fact from one cell is compared with
-/// that cell alone, not with the table layout around it.
+/// Joins the wrapped fragments of every table cell and keeps the cells of one row together,
+/// separated from other rows, so facts can tie values from the same row without layout noise.
 fn flatten_tables(text: &str) -> String {
     fn flush(cells: &mut Vec<String>, out: &mut String) {
         let row = cells
@@ -250,10 +251,10 @@ fn flatten_tables(text: &str) -> String {
             .filter(|cell| !cell.is_empty())
             .cloned()
             .collect::<Vec<_>>()
-            .join("\u{1f}");
+            .join(" ");
         if !row.is_empty() {
             out.push_str(&row);
-            out.push('\n');
+            out.push('\u{1e}');
         }
         cells.clear();
     }
