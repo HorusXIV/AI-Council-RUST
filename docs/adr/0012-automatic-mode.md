@@ -3,13 +3,25 @@
 Date: 2026-12-29. State: accepted.
 
 **Decision.** `automatic` is the default mode. The person says at the start what they want; after that the office goes
-on as long as it can. Juniors still do nearly all of the work. When a task is stuck, the office climbs a ladder:
+on as long as it can. Juniors still do nearly all of the work. On timeouts, the office checks whether the worktree
+changed: 0 edits trigger a nudge to stop reading and start writing without extending the timeout, while edits extend
+the timeout `1.5×` (up to 3600 s). When a task is stuck, the office climbs a ladder:
 
-1. a senior agent gives advice, and the junior tries again;
-2. a senior agent writes the change itself, at most two different ones after each other;
+1. a senior agent gives advice (seeing full attempt history, worktree progress and rejected review findings), and the
+   junior tries again; if the task is simply too large for one junior, that senior may split it into 2–8 smaller
+   subtasks (atomically rewiring downstream dependencies and preserving human checks); on timeout escalations, the
+   senior may grant a fresh attempt budget up to `extensions` times (default 2) when the junior was making progress, or
+   set `take_over` to skip directly to a senior rescue;
+2. a senior agent writes the change itself, at most two different ones after each other (a rescue cancelled by a person
+   does not consume a slot, and a rescuing senior may also hand a progressing task back to the junior via
+   `continue_junior`);
 3. if no senior agent may see the project, or the task changes no files, a colleague starts over, at most twice; an
    objective for which nobody finds a plan is then done as one task;
 4. only then the task waits for the person. Everything that does not depend on it goes on.
+
+**Mid-job replanning.** Changing an active job's plan (via `ai-council replan <job> "..."` or concrete ideas noted by
+the free post-coffee scout) requires two independent senior models/providers to agree (`REPLAN` then `REPLAN_REVIEW`).
+Running and completed tasks are never touched.
 
 **Reviews.** A peer may send a change back once. If it asks for changes again, a senior agent decides who is right. If a
 review that is needed cannot happen, because every subscription is used up or may not see the project, a peer reviews
