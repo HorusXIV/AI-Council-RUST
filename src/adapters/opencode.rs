@@ -16,6 +16,8 @@ use serde_json::Value;
 use crate::adapters::base::{Adapter, Turn};
 use crate::compat;
 use crate::config::{OrderedMap, ProviderConfig, Settings};
+use crate::documents::share::INSIDE as DOCUMENTS_INSIDE;
+use crate::references::{INSIDE as REFERENCES_INSIDE, place as references_place};
 use crate::models::{Gauge, Outcome, TurnResult};
 use crate::security::broker::{Broker, Grant, MAX_UPSTREAM_FAILURES};
 use crate::security::policy::Reach;
@@ -37,18 +39,6 @@ pub const DENIED: &[&str] = &[
     "skill",
     "external_directory",
 ];
-
-// Small private copies of constants of modules that are not ported yet.
-const DOCUMENTS_INSIDE: &str = "/documents";
-const REFERENCES_INSIDE: &str = "/references";
-
-fn documents_place(settings: &Settings, job_id: &str) -> PathBuf {
-    settings.documents(job_id)
-}
-
-fn references_place(worktrees: &Path, job_id: &str) -> PathBuf {
-    worktrees.join(job_id).join("references")
-}
 
 fn home_dir() -> Option<PathBuf> {
     if let Some(home) = env::var_os("HOME") {
@@ -259,7 +249,7 @@ impl Adapter for OpenCodeAdapter {
         for (inside, folder) in [
             (
                 DOCUMENTS_INSIDE,
-                documents_place(&self.settings, &turn.job.id),
+                self.settings.documents(&turn.job.id),
             ),
             (
                 REFERENCES_INSIDE,

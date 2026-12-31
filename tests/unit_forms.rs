@@ -5,6 +5,7 @@ use std::str::FromStr;
 use ai_council::models::{
     ChangeType, DataPolicy, Level, Role, TaskContract, TaskKind, TurnResult, parse,
 };
+use ai_council::orchestrator::prompts::PLANNING;
 use ai_council::orchestrator::forms::{
     self, FormError, MAX_TASKS, Rescue, SCHEMAS, answer, read_advice, read_judgement, read_plan,
     read_rescue,
@@ -546,4 +547,11 @@ fn test_a_judgement_says_something_about_every_comment() {
     }
 }
 
-// deferred: orchestrator/prompts.py::test_the_planner_knows_how_many_tasks_there_may_be: needs orchestrator::prompts
+#[test]
+fn test_the_planner_knows_how_many_tasks_there_may_be() {
+    let items: Vec<Value> = (0..MAX_TASKS)
+        .map(|index| plain_item(&index.to_string()))
+        .collect();
+    assert!(PLANNING.contains(&format!("at most {MAX_TASKS}.")));
+    assert!(!plan(items, &parent()).unwrap().graph.tasks.is_empty());
+}

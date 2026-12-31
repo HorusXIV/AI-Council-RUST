@@ -10,15 +10,19 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use ai_council::config::Settings;
+use ai_council::models::{Job, ValidationCommand, parse};
 use ai_council::security::cache::{
     Headers, HttpRequest, HttpResponse, Transport, TransportError, bytes_body,
 };
 use ai_council::security::packages::{Packages, Registries};
-use ai_council::security::sandbox::{Completed, Sandbox};
+use ai_council::security::sandbox::{Completed, Limits, Sandbox};
 use ai_council::security::supplies::{Sleep, Supplies, is_haskell};
+use ai_council::validation::gate::{Gate, OFFLINE, Sleep as GateSleep, SupplyRunner};
+use ai_council::workspace::Workspaces;
 use async_trait::async_trait;
 use bytes::Bytes;
 use common::base;
+use serde_json::json;
 use tokio::task::LocalSet;
 use tokio_util::sync::CancellationToken;
 
@@ -439,5 +443,93 @@ async fn test_when_the_list_of_haskell_packages_is_loaded() {
     assert_eq!(layers.get("/home/worker/.cache/cabal/packages"), Some(&old));
 }
 
-// deferred: tests/integration/test_supplies.py::test_a_check_without_internet_is_repeated: needs validation/gate.py
-// deferred: tests/integration/test_supplies.py::test_a_check_that_fails_for_another_reason_is_not_repeated: needs validation/gate.py
+fn check_job() -> Job {
+    parse(json!({
+        "id": "j",
+        "project": "p",
+        "objective": "o",
+        "source_repo": "/src/repo",
+        "created_at": 0.0
+    }))
+    .expect("valid job")
+}
+
+fn check_gate(tmp: &Path, supplies: Rc<dyn SupplyRunner>, sleep: Option<GateSleep>) -> Gate {
+    Gate::new(
+        Rc::new(Workspaces::new(tmp.join("trees"))),
+        tmp.join("artifacts"),
+        Rc::new(tokio::sync::Semaphore::new(1)),
+        Limits::default(),
+        supplies,
+        sleep,
+    )
+}
+
+#[tokio::test]
+async fn test_a_check_without_internet_is_repeated() {
+    if unavailable() {
+        return;
+    }
+    let cases: Vec<(usize, bool, Vec<f64>)> = vec![
+        (2, true, vec![15.0, 60.0]),
+        (
+            99,
+            false,
+            OFFLINE.iter().map(|pause| *pause as f64).collect(),
+        ),
+    ];
+    LocalSet::new()
+        .run_until(async {
+            for (away, passed, pauses) in cases {
+                let tmp = tempfile::tempdir().expect("create temporary folder");
+                let work = work_folder(tmp.path());
+                let (supplies, internet) = internet_supplies(tmp.path());
+                internet.borrow_mut().away = away;
+                let slept: Rc<RefCell<Vec<f64>>> = Rc::new(RefCell::new(Vec::new()));
+                let recorded = Rc::clone(&slept);
+                let sleep: GateSleep = Rc::new(move |seconds: f64| {
+                    let recorded = Rc::clone(&recorded);
+                    Box::pin(async move {
+                        recorded.borrow_mut().push(seconds);
+                    })
+                });
+                let runner: Rc<dyn SupplyRunner> = Rc::new(supplies);
+                let gate = check_gate(tmp.path(), runner, Some(sleep));
+                let command: ValidationCommand = parse(json!({
+                    "run": format!("{FETCH} https://pypi.org/a")
+                }))
+                .expect("valid command");
+                let result = gate
+                    .run(&check_job(), &work, &command, CancellationToken::new())
+                    .await
+                    .expect("run check");
+                assert_eq!(result.passed, passed);
+                assert_eq!(*slept.borrow(), pauses);
+            }
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn test_a_check_that_fails_for_another_reason_is_not_repeated() {
+    if unavailable() {
+        return;
+    }
+    LocalSet::new()
+        .run_until(async {
+            let tmp = tempfile::tempdir().expect("create temporary folder");
+            let work = work_folder(tmp.path());
+            let (supplies, internet) = internet_supplies(tmp.path());
+            let runner: Rc<dyn SupplyRunner> = Rc::new(supplies);
+            let gate = check_gate(tmp.path(), runner, None);
+            let command: ValidationCommand =
+                parse(json!({"run": "false"})).expect("valid command");
+            let result = gate
+                .run(&check_job(), &work, &command, CancellationToken::new())
+                .await
+                .expect("run check");
+            assert!(!result.passed);
+            assert!(internet.borrow().waited.is_empty());
+        })
+        .await;
+}
