@@ -12,7 +12,7 @@ use ai_council::adapters::base::{Adapter, Turn};
 use ai_council::config::{Computer, OrderedMap, Settings, Timing};
 use ai_council::db::Database;
 use ai_council::models::{
-    parse, AgentDef, DataPolicy, Gauge, Job, Outcome, Task, TaskGraph, TurnResult, Usage,
+    parse, AgentDef, DataPolicy, Gauge, Job, Mode, Outcome, Task, TaskGraph, TurnResult, Usage,
 };
 use ai_council::orchestrator::office::{AdapterMap, Orchestrator};
 use ai_council::orchestrator::store::TaskStore;
@@ -359,6 +359,28 @@ pub fn settings() -> TestSettings {
     settings.computer = Computer::default();
     settings.agents = base::agents();
     TestSettings { _root: root, settings }
+}
+
+/// Load the modes shipped in `config/default.toml`.
+pub fn shipped(settings: &mut TestSettings) {
+    let path = ai_council::config::project_root()
+        .join("config")
+        .join("default.toml");
+    let text = fs::read_to_string(&path).expect("read shipped default configuration");
+    let value: toml::Value =
+        toml::from_str(&text).expect("parse shipped default configuration");
+    let modes = value
+        .get("modes")
+        .and_then(toml::Value::as_table)
+        .expect("modes table in shipped default configuration");
+    let mut found = OrderedMap::new();
+    for (name, fields) in modes {
+        let json = serde_json::to_value(fields).expect("mode fields as JSON");
+        let mode: Mode =
+            serde_json::from_value(json).expect("valid mode in shipped default configuration");
+        found.insert(name.clone(), mode);
+    }
+    settings.settings.modes = found;
 }
 
 pub struct TestOffice {
