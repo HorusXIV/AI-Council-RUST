@@ -1,0 +1,7 @@
+grace -> human: blocker  23 h ago, unread
+m-act-h1 about t-act-quota
+Fixture CSV is missing; I cannot generate it without network access.
+
+human -> grace: answer  23 h ago, unread
+m-act-h2 about t-act-quota
+Generate it from the sample transactions in docs/.

@@ -1,0 +1,45 @@
+usage: ai-council [-h] COMMAND ...
+
+An office of collaborating AI coding agents.
+
+positional arguments:
+  COMMAND
+    init       create the database and folders of this installation
+    doctor     check the installation; asks no model anything
+    run        submit a job and work on it until nothing is left to do without
+               you
+    start      a few questions about what you want, then the office works
+               alone until it is done
+    serve      keep the office open until you press Ctrl-C; also shows the web
+               page
+    web        show progress, tasks and agents in the browser
+    office     the whole office in the terminal, until you press Ctrl-C
+    status     jobs and what needs you
+    decisions  decisions of a project
+    tasks      all open tasks, or everything about one task
+    deliver    put the result of a finished job into your repository as a new
+               branch
+    report     what happened lately and what needs you, as Markdown
+    agents     the agents and what they are doing
+    login      log the office in at Claude, Codex or Antigravity (Gemini),
+               with your subscription
+    quota      providers, their state, what was used and what is left
+    msg        messages in the office
+    read       take PDF files into the library, whose text can be searched
+               with `find`
+    find       search the library
+    ask        let a model of Planet Express answer a question from the
+               documents of the library
+    documents  list the library, or show the text of one document
+    benchmark  let different ways of working solve the same tasks, and compare
+               them
+    pause      start no new turns, or use a provider no more, until `resume`
+    resume     undo `pause` and `stop`
+    stop       kill switch: end all agents and builds at once, until `resume`
+    approve    accept a task that waits for approval
+    reject     refuse a task that waits for approval
+    retry      try a task that needs help again
+    cancel     cancel a job or a task
+
+options:
+  -h, --help   show this help message and exit

@@ -1,0 +1,37 @@
+title = "Remove duplicate report code"
+kind = "refactor"
+difficulty = "easy"
+objective = "Move the formatting code shared by three report functions into one function without changing their output"
+specification = """
+The three functions `daily_report`, `weekly_report` and `monthly_report` in `reports/report.py` format a list of
+sale rows into a text table. A row is a mapping with the keys `name`, `units` and `price`.
+
+Keep the three functions with the same names and the same one-argument signatures, and keep their output exactly as
+it is:
+
+- `name` is converted with `str(...).strip().title()`, `units` with `int(...)`, and `price` with `float(...)`.
+- Every value is `units * price`.
+- The text is joined with newlines and has no trailing newline.
+- The title, the underline of `=` characters and the label in the total line are the only differences between the
+  three reports: `Daily report` with `Total`, `Weekly report` with `Week total`, and `Monthly report` with
+  `Month total`.
+
+For example, `daily_report([{"name": " red pen ", "units": 2, "price": 1.5}])` returns:
+
+```
+Daily report
+============
+Article | Units | Price | Total
+-----------------------------------
+Red Pen | 2 | 1.50 | 3.00
+-----------------------------------
+Total | 2 | | 3.00
+```
+
+The three functions contain the same formatting code copied three times. Move the common formatting code into one
+shared function and let the three report functions use it. Do not change any output. After the change,
+`reports/report.py` must be at least one third shorter in lines than the current file (61 lines), and the three report
+functions must still be defined in the module.
+"""
+paths = ["reports/**", "tests/**"]
+check = "python -m pytest -q"

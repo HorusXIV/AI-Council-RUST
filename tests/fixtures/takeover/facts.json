@@ -1,0 +1,492 @@
+{
+  "frozen_now": 1797768000.0,
+  "source_placeholder": "__SOURCE_REPO__",
+  "base_commit": "5f13392a25a762a03ad8dd2c017f2b3d22491689",
+  "result_commit": "4b5f14fb227099f8f045c26d07872671caf80070",
+  "finished_job": "j-takeover-finished",
+  "active_job": "j-takeover-active",
+  "old_lease_task": "t-act-running",
+  "needs_help_task": "t-act-help",
+  "ready_task": "t-act-ready",
+  "waiting_quota_task": "t-act-quota",
+  "commands": {
+    "status": {
+      "args": [
+        "status"
+      ],
+      "contains": [
+        "j-takeover-finished",
+        "j-takeover-active",
+        "Document the release checklist",
+        "Add CSV export to the report",
+        "FINISHED",
+        "ACTIVE",
+        "3 COMPLETED",
+        "Needs a person:",
+        "t-act-help",
+        "Tests failed: rounding rule for CHF amounts needs a decision",
+        "Pull request https://github.com/example/takeover-app/pull/42 needs you: Review the migration and merge it on GitHub"
+      ],
+      "order": [
+        "j-takeover-finished",
+        "j-takeover-active"
+      ]
+    },
+    "status_finished": {
+      "args": [
+        "status",
+        "j-takeover-finished"
+      ],
+      "contains": [
+        "j-takeover-finished",
+        "Document the release checklist",
+        "FINISHED",
+        "3 COMPLETED"
+      ],
+      "absent": [
+        "j-takeover-active",
+        "t-act-help",
+        "pull/42",
+        "Needs a person:"
+      ]
+    },
+    "tasks": {
+      "args": [
+        "tasks"
+      ],
+      "contains": [
+        "t-act-ready READY",
+        "t-act-running RUNNING",
+        "t-act-help NEEDS_HELP",
+        "t-act-quota WAITING_QUOTA",
+        "t-act-ready",
+        "Add CSV exporter module",
+        "READY",
+        "0/4",
+        "t-act-running",
+        "Wire export button into CLI",
+        "RUNNING",
+        "ben",
+        "1/3",
+        "t-act-help",
+        "Repair currency rounding in export",
+        "NEEDS_HELP",
+        "ada",
+        "t-act-quota",
+        "Test CSV export against fixtures",
+        "WAITING_QUOTA",
+        "grace",
+        "Tests failed: rounding rule for CHF amounts needs a decision"
+      ],
+      "absent": [
+        "t-fin-impl",
+        "t-fin-test",
+        "t-fin-doc"
+      ],
+      "order": [
+        "t-act-ready",
+        "t-act-running",
+        "t-act-help",
+        "t-act-quota"
+      ]
+    },
+    "tasks_all": {
+      "args": [
+        "tasks",
+        "--all"
+      ],
+      "contains": [
+        "t-fin-impl COMPLETED",
+        "t-fin-test COMPLETED",
+        "t-fin-doc COMPLETED",
+        "t-act-ready READY",
+        "t-act-running RUNNING",
+        "t-act-help NEEDS_HELP",
+        "t-act-quota WAITING_QUOTA",
+        "t-fin-impl",
+        "Implement release checklist command",
+        "COMPLETED",
+        "1/3",
+        "t-fin-test",
+        "Test checklist edge cases",
+        "2/3",
+        "t-fin-doc",
+        "Write release checklist guide",
+        "t-act-ready",
+        "t-act-running",
+        "t-act-help",
+        "t-act-quota"
+      ],
+      "order": [
+        "t-act-ready",
+        "t-act-running",
+        "t-act-help",
+        "t-act-quota",
+        "t-fin-impl",
+        "t-fin-test",
+        "t-fin-doc"
+      ]
+    },
+    "tasks_finished": {
+      "args": [
+        "tasks",
+        "j-takeover-finished"
+      ],
+      "contains": [
+        "No tasks."
+      ],
+      "absent": [
+        "t-fin-impl",
+        "t-fin-test",
+        "t-fin-doc"
+      ]
+    },
+    "task_help": {
+      "args": [
+        "tasks",
+        "t-act-help"
+      ],
+      "contains": [
+        "t-act-help",
+        "j-takeover-active",
+        "NEEDS_HELP",
+        "Tests failed: rounding rule for CHF amounts needs a decision",
+        "ada",
+        "Repair currency rounding in export",
+        "Fix half-cent rounding for CHF amounts in src/export.py.",
+        "implement",
+        "junior_developer",
+        "src/**",
+        "tests/test_export.py",
+        "python -m pytest tests/test_export.py -q (must match [1-9][0-9]* passed)",
+        "CHF amounts use banker's rounding",
+        "medium",
+        "external_allowed",
+        "-",
+        "Dependencies:",
+        "none",
+        "Attempts:",
+        "error",
+        "300.0 s",
+        "1,400",
+        "Rounding mismatch in test",
+        "Last validation:",
+        "`python -m pytest tests/test_export.py -q` failed with exit code 1:",
+        "1 failed, 3 passed in 1.10s",
+        "AssertionError: 12.345 did not round to 12.35",
+        "artifacts/j-takeover-active/t-act-help"
+      ],
+      "absent": [
+        "t-fin-test"
+      ]
+    },
+    "task_test": {
+      "args": [
+        "tasks",
+        "t-fin-test"
+      ],
+      "contains": [
+        "t-fin-test",
+        "j-takeover-finished",
+        "COMPLETED",
+        "4 passed after edge-case test",
+        "grace",
+        "Test checklist edge cases",
+        "Cover an empty checklist and numbered output in tests/test_checklist.py.",
+        "test",
+        "junior_tester",
+        "tests/**",
+        "tests/test_checklist.py",
+        "Empty checklist returns no entries",
+        "Two steps are numbered",
+        "4b5f14fb227099f8f045c26d07872671caf80070",
+        "Attempts:",
+        "Tests failed on empty input",
+        "Added edge-case tests",
+        "60.0 s",
+        "920",
+        "1,100",
+        "Last validation:",
+        "passed"
+      ],
+      "order": [
+        "t-fin-test",
+        "Attempts:",
+        "Last validation:"
+      ]
+    },
+    "agents": {
+      "args": [
+        "agents"
+      ],
+      "contains": [
+        "ada",
+        "junior_developer",
+        "planet-express",
+        "dsv41-flash",
+        "core",
+        "ben",
+        "elastic",
+        "t-act-running",
+        "emil",
+        "senior_engineer",
+        "antigravity",
+        "gemini-helium-high",
+        "grace",
+        "junior_tester",
+        "iris",
+        "junior_reviewer",
+        "kurt",
+        "senior_reviewer",
+        "codex",
+        "linus",
+        "junior_debugger",
+        "nora",
+        "documentation_specialist",
+        "otto",
+        "junior_explorer",
+        "rosa",
+        "gemini-4-neon-high",
+        "vera",
+        "chief_architect",
+        "claude",
+        "opus",
+        "free"
+      ],
+      "order": [
+        "ada",
+        "ben",
+        "emil",
+        "grace",
+        "iris",
+        "kurt",
+        "linus",
+        "nora",
+        "otto",
+        "rosa",
+        "vera"
+      ]
+    },
+    "quota": {
+      "args": [
+        "quota"
+      ],
+      "contains": [
+        "planet-express",
+        "(fhnw)",
+        "claude",
+        "codex",
+        "antigravity",
+        "(external)",
+        "available",
+        "paused",
+        "waiting",
+        "codex: quota exhausted until Monday",
+        "antigravity: rate limit window",
+        "5 hours: 75% left",
+        "7 days: 40% left",
+        "5 hours: 90% left",
+        "daily: 60% left",
+        "7 requests",
+        "6,370 tokens",
+        "unknown"
+      ],
+      "absent": [
+        "No providers."
+      ]
+    },
+    "decisions": {
+      "args": [
+        "decisions"
+      ],
+      "contains": [
+        "d-fin-1",
+        "vera",
+        "Checklist format",
+        "Markdown",
+        "d-act-1",
+        "CSV delimiter",
+        "semicolons",
+        "German locale",
+        "superseded",
+        "d-act-2",
+        "RFC 4180"
+      ],
+      "order": [
+        "d-fin-1",
+        "d-act-1",
+        "d-act-2"
+      ]
+    },
+    "decisions_active": {
+      "args": [
+        "decisions",
+        "j-takeover-active"
+      ],
+      "contains": [
+        "d-act-1",
+        "d-act-2",
+        "superseded",
+        "RFC 4180"
+      ],
+      "absent": [
+        "d-fin-1",
+        "Checklist format"
+      ],
+      "order": [
+        "d-act-1",
+        "d-act-2"
+      ]
+    },
+    "messages": {
+      "args": [
+        "msg",
+        "read",
+        "--limit",
+        "10"
+      ],
+      "contains": [
+        "m-fin-1",
+        "grace -> nora: handoff",
+        "t-fin-test",
+        "Checklist command tests pass; please document the flags.",
+        "m-act-q1",
+        "ada -> ben: question",
+        "t-act-help",
+        "The export rounds half-cent amounts differently in the [test] fixture. Which rounding should I follow?",
+        "m-act-a1",
+        "ben -> ada: answer",
+        "Use banker's rounding; update the specification instead of the fixture.",
+        "m-act-h1",
+        "grace -> human: blocker",
+        "t-act-quota",
+        "Fixture CSV is missing; I cannot generate it without network access.",
+        "m-act-h2",
+        "human -> grace: answer",
+        "Generate it from the sample transactions in docs/."
+      ],
+      "order": [
+        "m-fin-1",
+        "m-act-q1",
+        "m-act-a1",
+        "m-act-h1",
+        "m-act-h2"
+      ],
+      "counts": [
+        ", unread",
+        3
+      ]
+    },
+    "messages_active": {
+      "args": [
+        "msg",
+        "read",
+        "j-takeover-active",
+        "--limit",
+        "2"
+      ],
+      "contains": [
+        "m-act-h1",
+        "grace -> human: blocker",
+        "Fixture CSV is missing; I cannot generate it without network access.",
+        "m-act-h2",
+        "human -> grace: answer",
+        "Generate it from the sample transactions in docs/."
+      ],
+      "absent": [
+        "m-fin-1",
+        "m-act-q1",
+        "m-act-a1"
+      ],
+      "order": [
+        "m-act-h1",
+        "m-act-h2"
+      ],
+      "counts": [
+        ", unread",
+        2
+      ]
+    },
+    "report": {
+      "args": [
+        "report",
+        "--since",
+        "3650d"
+      ],
+      "contains": [
+        "## Needs you",
+        "“Repair currency rounding in export”: Tests failed: rounding rule for CHF amounts needs a decision: `ai-council retry t-act-help`",
+        "pull request 42: Review the migration and merge it on GitHub: https://github.com/example/takeover-app/pull/42",
+        "“Document the release checklist” is ready: `ai-council deliver j-takeover-finished`",
+        "codex is paused: quota exhausted until Monday: `ai-council resume codex`",
+        "## Document the release checklist",
+        "j-takeover-finished, ready to be delivered, 3 of 3 changes completed",
+        "Completed:",
+        "- Implement release checklist command (ada)",
+        "- Test checklist edge cases (grace)",
+        "- Write release checklist guide (nora)",
+        "- Checklist format: Keep the checklist as Markdown with one line per release step.",
+        "## Add CSV export to the report",
+        "j-takeover-active, pull request 42 needs you, 0 of 4 changes completed",
+        "Parked:",
+        "- Test CSV export against fixtures: provider quota exhausted until reset",
+        "Decisions:",
+        "- CSV delimiter: Use commas to match RFC 4180; the spreadsheet imports it correctly.",
+        "## Providers",
+        "antigravity: not available until",
+        ": rate limit window",
+        "codex: paused: quota exhausted until Monday",
+        "## Used",
+        "- planet-express: 7 turns, 7 requests, 5,100 tokens in, 1,270 out"
+      ],
+      "absent": [
+        "semicolons because the target spreadsheet uses a German locale.",
+        "d-act-1",
+        "## Without you"
+      ],
+      "order": [
+        "Repair currency rounding in export",
+        "pull request 42:",
+        "“Document the release checklist” is ready",
+        "codex is paused:",
+        "## Document the release checklist",
+        "## Add CSV export to the report",
+        "## Providers",
+        "antigravity: not available until",
+        "codex: paused:",
+        "## Used"
+      ]
+    }
+  },
+  "post": {
+    "recovery": {
+      "owner": "new-owner",
+      "planned": false,
+      "recovered": [
+        "t-act-running"
+      ],
+      "state": "READY",
+      "reason": "interrupted while RUNNING",
+      "interruptions": 1,
+      "attempt_id": "a-act-running-1",
+      "attempt_outcome": "interrupted"
+    },
+    "retry": {
+      "task": "t-act-help",
+      "output": "It will be tried again.",
+      "state": "READY",
+      "reason": "tried again by a person",
+      "attempts": 0,
+      "spent_before": 1,
+      "interruptions": 0
+    },
+    "deliver": {
+      "job": "j-takeover-finished",
+      "branch": "feat/document-the-release-checklist",
+      "title": "Document the release checklist",
+      "markdown": "# Document the release checklist\n\nDocument the release checklist\n\n## Changes\n\n- feat: implement release checklist command\n- test: test checklist edge cases\n- docs: write release checklist guide\n\n## Checks\n\n- [x] `python -m pytest -q`\n\n## Decisions\n\n- **Checklist format**: Keep the checklist as Markdown with one line per release step.\n",
+      "output_prefix": "The result is the branch feat/document-the-release-checklist",
+      "artifact_suffix": "artifacts/j-takeover-finished/pull-request.md"
+    }
+  }
+}

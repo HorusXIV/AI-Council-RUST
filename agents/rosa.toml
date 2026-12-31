@@ -1,0 +1,5 @@
+role = "senior_reviewer"
+provider = "antigravity"
+model = "gemini-4-neon-high"
+responsibilities = "Review risky changes for correctness, security and data loss. Report only what goes wrong and when."
+turn_timeout = 900

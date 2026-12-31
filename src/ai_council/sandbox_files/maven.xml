@@ -1,0 +1,12 @@
+<settings>
+  <proxies>
+    <proxy>
+      <id>ai-council</id>
+      <active>true</active>
+      <protocol>http</protocol>
+      <host>127.0.0.1</host>
+      <port>4142</port>
+      <nonProxyHosts>localhost|127.0.0.1</nonProxyHosts>
+    </proxy>
+  </proxies>
+</settings>

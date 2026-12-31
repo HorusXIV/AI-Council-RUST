@@ -1,0 +1,17 @@
+┏━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━┳━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ id            ┃ state         ┃ agent ┃ tries ┃ task                                                         ┃
+┡━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━╇━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
+│ t-act-ready   │ READY         │       │ 0/4   │ Add CSV exporter module (implement)                          │
+│ t-act-running │ RUNNING       │ ben   │ 1/3   │ Wire export button into CLI (implement)                      │
+│               │               │       │       │ wiring the CLI flag                                          │
+│ t-act-help    │ NEEDS_HELP    │ ada   │ 1/3   │ Repair currency rounding in export (implement)               │
+│               │               │       │       │ Tests failed: rounding rule for CHF amounts needs a decision │
+│ t-act-quota   │ WAITING_QUOTA │ grace │ 1/3   │ Test CSV export against fixtures (test)                      │
+│               │               │       │       │ provider quota exhausted until reset                         │
+│ t-fin-impl    │ COMPLETED     │ ada   │ 1/3   │ Implement release checklist command (implement)              │
+│               │               │       │       │ validated cleanly                                            │
+│ t-fin-test    │ COMPLETED     │ grace │ 2/3   │ Test checklist edge cases (test)                             │
+│               │               │       │       │ 4 passed after edge-case test                                │
+│ t-fin-doc     │ COMPLETED     │ nora  │ 1/3   │ Write release checklist guide (document)                     │
+│               │               │       │       │ documented                                                   │
+└───────────────┴───────────────┴───────┴───────┴──────────────────────────────────────────────────────────────┘

@@ -1,0 +1,1030 @@
+{
+  "parsed": [
+    {
+      "function": "parse_claude",
+      "output": "{\"type\": \"system\", \"subtype\": \"init\", \"tools\": [\"StructuredOutput\", \"Bash\"], \"mcp_servers\": [{\"name\": \"mail\"}, \"weird\", 2, {\"x\": 1}], \"model\": \"m\"}\n{\"type\": \"assistant\", \"error\": \"rate_limit\", \"message\": {\"content\": [{\"type\": \"server_tool_use\", \"name\": \"Web\"}, {\"type\": \"text\"}, {\"type\": \"tool_use\"}]}}\n{\"type\": \"rate_limit_event\", \"rate_limit_info\": {\"status\": \"allowed\", \"utilization\": -0.2, \"unifiedWindows\": {\"five_hour\": {\"utilization\": 1, \"resetsAt\": 1798556400000}, \"seven_day\": {\"utilization\": -0.1}, \"seven_day_sonnet\": {\"utilization\": 0}, \"x\": {\"utilization\": false}}}}\n{\"type\": \"result\", \"subtype\": \"success\", \"is_error\": false, \"num_turns\": 0, \"result\": \"\", \"structured_output\": null, \"usage\": {\"input_tokens\": 1.9, \"cache_creation_input_tokens\": -5, \"cache_read_input_tokens\": true, \"output_tokens\": \"9\"}}",
+      "exit_code": 0,
+      "said": {
+        "outcome": "ok",
+        "text": "",
+        "structured": null,
+        "usage": {
+          "requests": 1,
+          "input_tokens": 1,
+          "output_tokens": 0
+        },
+        "tools": [
+          "Bash",
+          "mcp:mail",
+          "mcp:weird",
+          "mcp:2",
+          "mcp:None",
+          "Web",
+          "None"
+        ],
+        "paid": [],
+        "unsafe": "",
+        "detail": "",
+        "retry_at": null,
+        "allowances": [
+          {
+            "name": "5 hours",
+            "used": 1.0,
+            "resets_at": 1798556400.0
+          },
+          {
+            "name": "seven day sonnet",
+            "used": 0.0,
+            "resets_at": null
+          }
+        ]
+      }
+    },
+    {
+      "function": "parse_claude",
+      "output": "{\"type\": \"system\", \"subtype\": \"init\", \"tools\": [\"StructuredOutput\", \"Bash\"], \"mcp_servers\": [{\"name\": \"mail\"}, \"weird\", 2, {\"x\": 1}], \"model\": \"m\"}\n{\"type\": \"rate_limit_event\", \"rate_limit_info\": {\"isUsingOverage\": true, \"resetsAt\": 1798550000000}}\n{\"type\": \"rate_limit_event\", \"rate_limit_info\": {\"isUsingOverage\": true, \"resetsAt\": 1798550005000}}\n{\"type\": \"result\", \"subtype\": \"success\", \"is_error\": false, \"result\": \"ok\"}",
+      "exit_code": 0,
+      "said": {
+        "outcome": "quota",
+        "text": "ok",
+        "structured": null,
+        "usage": {
+          "requests": 1,
+          "input_tokens": 0,
+          "output_tokens": 0
+        },
+        "tools": [
+          "Bash",
+          "mcp:mail",
+          "mcp:weird",
+          "mcp:2",
+          "mcp:None"
+        ],
+        "paid": [
+          1798550000.0,
+          1798550005.0
+        ],
+        "unsafe": "",
+        "detail": "the included usage is used up; more would cost extra",
+        "retry_at": 1798550005.0,
+        "allowances": []
+      }
+    },
+    {
+      "function": "parse_claude",
+      "output": "{\"type\": \"system\", \"subtype\": \"init\", \"tools\": [\"StructuredOutput\", \"Bash\"], \"mcp_servers\": [{\"name\": \"mail\"}, \"weird\", 2, {\"x\": 1}], \"model\": \"m\"}\n{\"type\": \"rate_limit_event\", \"rate_limit_info\": {\"isUsingOverage\": true}}\n{\"type\": \"result\", \"subtype\": \"success\", \"is_error\": false, \"result\": \"ok\"}",
+      "exit_code": 0,
+      "said": {
+        "outcome": "quota",
+        "text": "ok",
+        "structured": null,
+        "usage": {
+          "requests": 1,
+          "input_tokens": 0,
+          "output_tokens": 0
+        },
+        "tools": [
+          "Bash",
+          "mcp:mail",
+          "mcp:weird",
+          "mcp:2",
+          "mcp:None"
+        ],
+        "paid": [
+          null
+        ],
+        "unsafe": "",
+        "detail": "the included usage is used up; more would cost extra",
+        "retry_at": null,
+        "allowances": []
+      }
+    },
+    {
+      "function": "parse_claude",
+      "output": "{\"type\": \"system\", \"subtype\": \"init\", \"tools\": [\"StructuredOutput\", \"Bash\"], \"mcp_servers\": [{\"name\": \"mail\"}, \"weird\", 2, {\"x\": 1}], \"model\": \"m\"}\n{\"type\": \"assistant\", \"error\": \"authentication_failed\"}",
+      "exit_code": 1,
+      "said": {
+        "outcome": "auth",
+        "text": "",
+        "structured": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": 0,
+          "output_tokens": 0
+        },
+        "tools": [
+          "Bash",
+          "mcp:mail",
+          "mcp:weird",
+          "mcp:2",
+          "mcp:None"
+        ],
+        "paid": [],
+        "unsafe": "",
+        "detail": "",
+        "retry_at": null,
+        "allowances": []
+      }
+    },
+    {
+      "function": "parse_claude",
+      "output": "{\"type\": \"system\", \"subtype\": \"init\", \"tools\": \"Bash\", \"mcp_servers\": \"x\", \"apiKeySource\": \"user\"}\n{\"type\": \"result\", \"subtype\": \"success\", \"is_error\": false, \"result\": \"yes\"}",
+      "exit_code": 0,
+      "said": {
+        "outcome": "ok",
+        "text": "yes",
+        "structured": null,
+        "usage": {
+          "requests": 1,
+          "input_tokens": 0,
+          "output_tokens": 0
+        },
+        "tools": [],
+        "paid": [],
+        "unsafe": "Claude used an API key (user), which costs extra, instead of the subscription",
+        "detail": "",
+        "retry_at": null,
+        "allowances": []
+      }
+    },
+    {
+      "function": "parse_claude",
+      "output": "{\"type\": \"system\", \"subtype\": \"init\", \"tools\": [\"StructuredOutput\", \"Bash\"], \"mcp_servers\": [{\"name\": \"mail\"}, \"weird\", 2, {\"x\": 1}], \"model\": \"m\"}\n{\"type\": \"result\", \"subtype\": \"error_during_execution\", \"is_error\": true, \"result\": \"\", \"errors\": [\"\", \"a\", 1, \"b\"]}",
+      "exit_code": 1,
+      "said": {
+        "outcome": "error",
+        "text": "",
+        "structured": null,
+        "usage": {
+          "requests": 1,
+          "input_tokens": 0,
+          "output_tokens": 0
+        },
+        "tools": [
+          "Bash",
+          "mcp:mail",
+          "mcp:weird",
+          "mcp:2",
+          "mcp:None"
+        ],
+        "paid": [],
+        "unsafe": "",
+        "detail": "a; b",
+        "retry_at": null,
+        "allowances": []
+      }
+    },
+    {
+      "function": "parse_claude",
+      "output": "{\"type\": \"system\", \"subtype\": \"init\", \"tools\": [\"StructuredOutput\", \"Bash\"], \"mcp_servers\": [{\"name\": \"mail\"}, \"weird\", 2, {\"x\": 1}], \"model\": \"m\"}\n{\"type\": \"result\", \"is_error\": false, \"result\": \"x\"}",
+      "exit_code": 0,
+      "said": {
+        "outcome": "error",
+        "text": "x",
+        "structured": null,
+        "usage": {
+          "requests": 1,
+          "input_tokens": 0,
+          "output_tokens": 0
+        },
+        "tools": [
+          "Bash",
+          "mcp:mail",
+          "mcp:weird",
+          "mcp:2",
+          "mcp:None"
+        ],
+        "paid": [],
+        "unsafe": "",
+        "detail": "x",
+        "retry_at": null,
+        "allowances": []
+      }
+    },
+    {
+      "function": "parse_codex",
+      "output": "{\"type\": \"thread.started\", \"thread_id\": \"t\"}\n{\"type\": \"turn.started\"}\n{\"type\": \"item.updated\", \"item\": {\"type\": \"agent_message\", \"text\": \"ignored\"}}\n{\"type\": \"item.completed\", \"item\": {\"type\": \"agent_message\", \"text\": \"first\"}}\n{\"type\": \"turn.completed\", \"usage\": {\"input_tokens\": 10, \"output_tokens\": 2}}\n{\"type\": \"item.completed\", \"item\": {\"type\": \"mcp_tool_call\"}}\n{\"type\": \"item.completed\", \"item\": {\"type\": \"agent_message\", \"text\": \"{\\\"z\\\": [1]}\"}}\n{\"type\": \"error\", \"message\": \"{\\\"error\\\": {\\\"message\\\": \\\"{\\\\\\\"error\\\\\\\": {\\\\\\\"message\\\\\\\": \\\\\\\"deep\\\\\\\"}}\\\"}}\"}\n{\"type\": \"turn.completed\", \"usage\": {\"input_tokens\": 3.9, \"output_tokens\": -2}}",
+      "exit_code": 0,
+      "said": {
+        "outcome": "ok",
+        "text": "{\"z\": [1]}",
+        "structured": {
+          "z": [
+            1
+          ]
+        },
+        "usage": {
+          "requests": 2,
+          "input_tokens": 13,
+          "output_tokens": 2
+        },
+        "tools": [
+          "mcp_tool_call"
+        ],
+        "paid": [],
+        "unsafe": "",
+        "detail": "",
+        "retry_at": null,
+        "allowances": []
+      }
+    },
+    {
+      "function": "parse_codex",
+      "output": "{\"type\": \"thread.started\", \"thread_id\": \"t\"}\n{\"type\": \"turn.started\"}\n{\"type\": \"error\", \"message\": \"first\"}\n{\"type\": \"turn.failed\", \"error\": {\"message\": \"{\\\"error\\\": {\\\"message\\\": \\\"{\\\\\\\"error\\\\\\\": {\\\\\\\"message\\\\\\\": \\\\\\\"{\\\\\\\\\\\\\\\"error\\\\\\\\\\\\\\\": {\\\\\\\\\\\\\\\"message\\\\\\\\\\\\\\\": \\\\\\\\\\\\\\\"{\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"error\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\": {\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"message\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\": \\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"{\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"error\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\": {\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"message\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\": \\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"{\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"error\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\": {\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"message\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\": \\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"invalid schema\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"}}\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"}}\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"}}\\\\\\\\\\\\\\\"}}\\\\\\\"}}\\\"}}\"}}",
+      "exit_code": 0,
+      "said": {
+        "outcome": "error",
+        "text": "",
+        "structured": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": 0,
+          "output_tokens": 0
+        },
+        "tools": [],
+        "paid": [],
+        "unsafe": "",
+        "detail": "{\"error\": {\"message\": \"invalid schema\"}}",
+        "retry_at": null,
+        "allowances": []
+      }
+    },
+    {
+      "function": "parse_codex",
+      "output": "{\"type\": \"thread.started\", \"thread_id\": \"t\"}\n{\"type\": \"turn.started\"}\n{\"type\": \"turn.completed\", \"usage\": {\"input_tokens\": 5, \"output_tokens\": 1}}\n{\"type\": \"error\", \"message\": \"later\"}",
+      "exit_code": 0,
+      "said": {
+        "outcome": "ok",
+        "text": "",
+        "structured": null,
+        "usage": {
+          "requests": 1,
+          "input_tokens": 5,
+          "output_tokens": 1
+        },
+        "tools": [],
+        "paid": [],
+        "unsafe": "",
+        "detail": "",
+        "retry_at": null,
+        "allowances": []
+      }
+    },
+    {
+      "function": "parse_codex",
+      "output": "{\"type\": \"thread.started\", \"thread_id\": \"t\"}\n{\"type\": \"turn.started\"}\n{\"type\": \"item.started\", \"item\": {\"type\": \"command_execution\"}}",
+      "exit_code": 0,
+      "said": {
+        "outcome": "error",
+        "text": "",
+        "structured": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": 0,
+          "output_tokens": 0
+        },
+        "tools": [
+          "command_execution"
+        ],
+        "paid": [],
+        "unsafe": "",
+        "detail": "Codex ended with exit code 0: {\"type\": \"thread.started\", \"thread_id\": \"t\"}\n{\"type\": \"turn.started\"}\n{\"type\": \"item.started\", \"item\": {\"type\": \"command_execution\"}}",
+        "retry_at": null,
+        "allowances": []
+      }
+    },
+    {
+      "function": "parse_antigravity",
+      "output": "{\"event\": \"init\", \"conversation_id\": \"c\", \"init\": {\"cwd\": \"/empty\", \"agent\": \"other\", \"tools\": null, \"permission_mode\": \"bad\"}}\n{\"event\": \"result\", \"result\": {\"status\": \"SUCCESS\", \"response\": \"{\\\"a\\\": 1}\", \"num_turns\": 0, \"usage\": {\"input_tokens\": 5, \"output_tokens\": 1, \"thinking_tokens\": 2, \"total_tokens\": 10}}}",
+      "exit_code": 0,
+      "said": {
+        "outcome": "ok",
+        "text": "{\"a\": 1}",
+        "structured": {
+          "a": 1
+        },
+        "usage": {
+          "requests": 1,
+          "input_tokens": 7,
+          "output_tokens": 3
+        },
+        "tools": [],
+        "paid": [],
+        "unsafe": "the program did not say which tools it had",
+        "detail": "",
+        "retry_at": null,
+        "allowances": []
+      }
+    },
+    {
+      "function": "parse_antigravity",
+      "output": "{\"event\": \"init\", \"conversation_id\": \"c\", \"init\": {\"cwd\": \"/empty\", \"agent\": \"office\", \"tools\": [], \"permission_mode\": \"strict\"}}\n{\"event\": \"step_update\", \"step_update\": {\"subagent_info\": {\"a\": 1}, \"step_type\": \"tool\", \"tool_name\": \"\"}}\n{\"event\": \"step_update\", \"step_update\": {\"tool_name\": null, \"tool_info\": {\"name\": \"browse\"}}}\n{\"event\": \"step_update\", \"step_update\": {\"tool_name\": \"browse\"}}\n{\"event\": \"result\", \"result\": {\"status\": \"SUCCESS\", \"response\": \"```json\\n{\\\"a\\\": 1}\\n```\\n\", \"num_turns\": 2}}",
+      "exit_code": 0,
+      "said": {
+        "outcome": "ok",
+        "text": "```json\n{\"a\": 1}\n```\n",
+        "structured": {
+          "a": 1
+        },
+        "usage": {
+          "requests": 2,
+          "input_tokens": 0,
+          "output_tokens": 0
+        },
+        "tools": [
+          "subagent",
+          "unknown tool",
+          "browse"
+        ],
+        "paid": [],
+        "unsafe": "",
+        "detail": "",
+        "retry_at": null,
+        "allowances": []
+      }
+    },
+    {
+      "function": "parse_antigravity",
+      "output": "{\"event\": \"init\", \"conversation_id\": \"c\", \"init\": {\"cwd\": \"/empty\", \"agent\": \"office\", \"tools\": [], \"permission_mode\": \"strict\"}}\n{\"event\": \"result\", \"result\": {\"status\": \"ERROR\", \"error\": {\"code\": 429}, \"response\": null}}",
+      "exit_code": 1,
+      "said": {
+        "outcome": "quota",
+        "text": "",
+        "structured": null,
+        "usage": {
+          "requests": 1,
+          "input_tokens": 0,
+          "output_tokens": 0
+        },
+        "tools": [],
+        "paid": [],
+        "unsafe": "",
+        "detail": "Antigravity ended with the status ERROR",
+        "retry_at": null,
+        "allowances": []
+      }
+    },
+    {
+      "function": "parse_antigravity",
+      "output": "{\"event\": \"init\", \"conversation_id\": \"c\", \"init\": {\"cwd\": \"/empty\", \"agent\": \"office\", \"tools\": [], \"permission_mode\": \"strict\"}}\n{\"event\": \"result\", \"status\": \"SUCCESS\", \"response\": \"{\\\"a\\\": 1}\", \"num_turns\": 3, \"usage\": {\"input_tokens\": 7, \"output_tokens\": 2, \"total_tokens\": 100}}",
+      "exit_code": 0,
+      "said": {
+        "outcome": "ok",
+        "text": "{\"a\": 1}",
+        "structured": {
+          "a": 1
+        },
+        "usage": {
+          "requests": 3,
+          "input_tokens": 98,
+          "output_tokens": 2
+        },
+        "tools": [],
+        "paid": [],
+        "unsafe": "",
+        "detail": "",
+        "retry_at": null,
+        "allowances": []
+      }
+    },
+    {
+      "function": "parse_antigravity",
+      "output": "{\"event\": \"init\", \"conversation_id\": \"c\", \"init\": {\"cwd\": \"/empty\", \"agent\": \"office\", \"tools\": [], \"permission_mode\": \"strict\"}}\n{\"event\": \"result\", \"result\": {\"status\": \"ERROR\", \"error\": {\"code\": \"401\", \"message\": \"who\"}, \"response\": \"\"}}",
+      "exit_code": 1,
+      "said": {
+        "outcome": "error",
+        "text": "",
+        "structured": null,
+        "usage": {
+          "requests": 1,
+          "input_tokens": 0,
+          "output_tokens": 0
+        },
+        "tools": [],
+        "paid": [],
+        "unsafe": "",
+        "detail": "who",
+        "retry_at": null,
+        "allowances": []
+      }
+    },
+    {
+      "function": "parse_antigravity",
+      "output": "Segmentation fault",
+      "exit_code": 1,
+      "said": {
+        "outcome": "error",
+        "text": "",
+        "structured": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": 0,
+          "output_tokens": 0
+        },
+        "tools": [],
+        "paid": [],
+        "unsafe": "",
+        "detail": "Antigravity ended with exit code 1: Segmentation fault",
+        "retry_at": null,
+        "allowances": []
+      }
+    },
+    {
+      "function": "parse_antigravity",
+      "output": "{\"event\": \"init\", \"conversation_id\": \"c\", \"init\": {\"cwd\": \"/empty\", \"agent\": \"office\", \"tools\": [], \"permission_mode\": 3}}\n{\"event\": \"result\", \"result\": {\"status\": \"SUCCESS\", \"response\": \"{\\\"a\\\": 1}\", \"num_turns\": 1}}",
+      "exit_code": 0,
+      "said": {
+        "outcome": "ok",
+        "text": "{\"a\": 1}",
+        "structured": {
+          "a": 1
+        },
+        "usage": {
+          "requests": 1,
+          "input_tokens": 0,
+          "output_tokens": 0
+        },
+        "tools": [],
+        "paid": [],
+        "unsafe": "Antigravity runs with permission mode 3, which is unsafe",
+        "detail": "",
+        "retry_at": null,
+        "allowances": []
+      }
+    }
+  ],
+  "codex_allowances": [
+    {
+      "input": {
+        "ordinaryUsageAllowed": true,
+        "rateLimits": {
+          "primary": {
+            "usedPercent": -5,
+            "windowDurationMins": 1.5,
+            "resetsAt": null
+          },
+          "secondary": {
+            "usedPercent": 33.333333,
+            "windowDurationMins": 0
+          }
+        }
+      },
+      "allowances": [
+        {
+          "name": "1.5 minutes",
+          "used": 0.0,
+          "resets_at": null
+        },
+        {
+          "name": "0 minutes",
+          "used": 0.3333,
+          "resets_at": null
+        }
+      ],
+      "allowed": true
+    },
+    {
+      "input": {
+        "ordinaryUsageAllowed": 0,
+        "rateLimits": {
+          "primary": {
+            "usedPercent": 120,
+            "windowDurationMins": 59
+          },
+          "secondary": {
+            "usedPercent": null,
+            "windowDurationMins": 300
+          }
+        }
+      },
+      "allowances": [
+        {
+          "name": "59 minutes",
+          "used": 1.0,
+          "resets_at": null
+        }
+      ],
+      "allowed": false
+    },
+    {
+      "input": {
+        "ordinaryUsageAllowed": true,
+        "rateLimits": {
+          "rateLimitReachedType": 0,
+          "primary": {
+            "usedPercent": 1,
+            "windowDurationMins": true
+          }
+        }
+      },
+      "allowances": [
+        {
+          "name": "primary",
+          "used": 0.01,
+          "resets_at": null
+        }
+      ],
+      "allowed": false
+    },
+    {
+      "input": {
+        "ordinaryUsageAllowed": true,
+        "rateLimits": {
+          "primary": {
+            "usedPercent": 95,
+            "windowDurationMins": 1441
+          }
+        }
+      },
+      "allowances": [
+        {
+          "name": "1441 minutes",
+          "used": 0.95,
+          "resets_at": null
+        }
+      ],
+      "allowed": true
+    },
+    {
+      "input": {
+        "ordinaryUsageAllowed": null,
+        "rateLimits": "x"
+      },
+      "allowances": [],
+      "allowed": true
+    },
+    {
+      "input": [],
+      "allowances": [],
+      "allowed": true
+    }
+  ],
+  "antigravity_allowances": [
+    {
+      "input": {
+        "command": {
+          "data": {
+            "groups": [
+              {
+                "buckets": [
+                  {
+                    "id": "a",
+                    "remaining_fraction": 0.12345,
+                    "reset_time": "2026-12-29T15:00:00.500Z"
+                  },
+                  {
+                    "id": "a",
+                    "window": "5h",
+                    "remaining_fraction": 5e-05,
+                    "reset_time": "2026-12-29T15:00:00+02:00"
+                  },
+                  {
+                    "id": "b",
+                    "window": "",
+                    "remaining_fraction": 1,
+                    "reset_time": "2026-12-29"
+                  },
+                  {
+                    "id": "c",
+                    "window": 7,
+                    "remaining_fraction": -0.5,
+                    "reset_time": ""
+                  },
+                  {
+                    "id": "",
+                    "remaining_fraction": 0.5
+                  },
+                  {
+                    "id": "d",
+                    "remaining_fraction": true
+                  },
+                  {
+                    "id": "e",
+                    "remaining_fraction": 0.5,
+                    "reset_time": "2026-12-29t15:00:00z"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "allowances": [
+        {
+          "name": "a",
+          "used": 0.8765,
+          "resets_at": 1798556400.5
+        },
+        {
+          "name": "a (5h)",
+          "used": 1.0,
+          "resets_at": 1798549200.0
+        },
+        {
+          "name": "b",
+          "used": 0.0,
+          "resets_at": 1798502400.0
+        },
+        {
+          "name": "c",
+          "used": 1.0,
+          "resets_at": null
+        },
+        {
+          "name": "e",
+          "used": 0.5,
+          "resets_at": 1798556400.0
+        }
+      ]
+    },
+    {
+      "input": {
+        "command": {
+          "data": {
+            "groups": "x"
+          }
+        }
+      },
+      "allowances": []
+    },
+    {
+      "input": {
+        "command": null
+      },
+      "allowances": []
+    },
+    {
+      "input": null,
+      "allowances": []
+    }
+  ],
+  "complete_codex": [
+    {
+      "input": {
+        "ordinaryUsageAllowed": true,
+        "rateLimits": {
+          "primary": {
+            "usedPercent": 1,
+            "windowDurationMins": 300,
+            "resetsAt": null
+          },
+          "secondary": null
+        }
+      },
+      "ok": true,
+      "allowances": [
+        {
+          "name": "5 hours",
+          "used": 0.01,
+          "resets_at": null
+        }
+      ],
+      "allowed": true
+    },
+    {
+      "input": {
+        "ordinaryUsageAllowed": true,
+        "rateLimits": {
+          "primary": {
+            "usedPercent": 1,
+            "windowDurationMins": 300
+          }
+        },
+        "extra": {
+          "x": 1
+        }
+      },
+      "ok": true,
+      "allowances": [
+        {
+          "name": "5 hours",
+          "used": 0.01,
+          "resets_at": null
+        }
+      ],
+      "allowed": true
+    },
+    {
+      "input": {
+        "ordinaryUsageAllowed": true,
+        "rateLimits": {
+          "primary": null,
+          "secondary": null
+        }
+      },
+      "ok": false
+    },
+    {
+      "input": {
+        "ordinaryUsageAllowed": true,
+        "rateLimits": {
+          "primary": {
+            "usedPercent": 1,
+            "windowDurationMins": 0
+          }
+        }
+      },
+      "ok": false
+    },
+    {
+      "input": {
+        "ordinaryUsageAllowed": true,
+        "rateLimits": {
+          "primary": {
+            "usedPercent": -1,
+            "windowDurationMins": 300
+          }
+        }
+      },
+      "ok": false
+    },
+    {
+      "input": {
+        "ordinaryUsageAllowed": true,
+        "rateLimits": {
+          "primary": {
+            "usedPercent": 1,
+            "windowDurationMins": 300,
+            "resetsAt": 0
+          }
+        }
+      },
+      "ok": false
+    },
+    {
+      "input": {
+        "ordinaryUsageAllowed": true,
+        "rateLimits": {
+          "primary": {
+            "usedPercent": true,
+            "windowDurationMins": 300
+          }
+        }
+      },
+      "ok": false
+    },
+    {
+      "input": {
+        "ordinaryUsageAllowed": 1,
+        "rateLimits": {
+          "primary": {
+            "usedPercent": 1,
+            "windowDurationMins": 300
+          }
+        }
+      },
+      "ok": false
+    },
+    {
+      "input": {
+        "ordinaryUsageAllowed": true,
+        "rateLimits": {
+          "rateLimitReachedType": 5,
+          "primary": {
+            "usedPercent": 1,
+            "windowDurationMins": 300
+          }
+        }
+      },
+      "ok": false
+    },
+    {
+      "input": {
+        "ordinaryUsageAllowed": true,
+        "rateLimits": {
+          "primary": {
+            "usedPercent": 1,
+            "windowDurationMins": 300
+          },
+          "secondary": {
+            "usedPercent": 1,
+            "windowDurationMins": 300
+          }
+        }
+      },
+      "ok": false
+    },
+    {
+      "input": {
+        "ordinaryUsageAllowed": false,
+        "rateLimits": {
+          "primary": {
+            "usedPercent": 1,
+            "windowDurationMins": 60
+          }
+        }
+      },
+      "ok": true,
+      "allowances": [
+        {
+          "name": "1 hour",
+          "used": 0.01,
+          "resets_at": null
+        }
+      ],
+      "allowed": false
+    },
+    {
+      "input": [],
+      "ok": false
+    }
+  ],
+  "complete_antigravity": [
+    {
+      "input": {
+        "command": {
+          "data": {
+            "groups": [
+              {
+                "buckets": [
+                  {
+                    "id": "a",
+                    "window": "5h",
+                    "remaining_fraction": 1,
+                    "reset_time": "2026-12-29T15:00:00Z"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "extra": 1
+      },
+      "ok": true,
+      "allowances": [
+        {
+          "name": "a (5h)",
+          "used": 0.0,
+          "resets_at": 1798556400.0
+        }
+      ]
+    },
+    {
+      "input": {
+        "command": {
+          "data": {
+            "groups": [
+              {
+                "buckets": [
+                  {
+                    "id": "a",
+                    "window": null,
+                    "remaining_fraction": 1,
+                    "reset_time": null
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "ok": true,
+      "allowances": [
+        {
+          "name": "a",
+          "used": 0.0,
+          "resets_at": null
+        }
+      ]
+    },
+    {
+      "input": {
+        "command": {
+          "data": {
+            "groups": [
+              {
+                "buckets": []
+              }
+            ]
+          }
+        }
+      },
+      "ok": false
+    },
+    {
+      "input": {
+        "command": {
+          "data": {
+            "groups": [
+              {
+                "buckets": [
+                  {
+                    "id": "a",
+                    "remaining_fraction": 1.1
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "ok": false
+    },
+    {
+      "input": {
+        "command": {
+          "data": {
+            "groups": [
+              {
+                "buckets": [
+                  {
+                    "id": "a",
+                    "remaining_fraction": true
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "ok": false
+    },
+    {
+      "input": {
+        "command": {
+          "data": {
+            "groups": [
+              {
+                "buckets": [
+                  {
+                    "id": "a",
+                    "remaining_fraction": 1,
+                    "reset_time": ""
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "ok": false
+    },
+    {
+      "input": {
+        "command": {
+          "data": {
+            "groups": [
+              {
+                "buckets": [
+                  {
+                    "id": "a",
+                    "remaining_fraction": 1,
+                    "reset_time": "2026-12-30T15:00:00+01:00"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "ok": true,
+      "allowances": [
+        {
+          "name": "a",
+          "used": 0.0,
+          "resets_at": 1798639200.0
+        }
+      ]
+    },
+    {
+      "input": {
+        "command": {
+          "data": {
+            "groups": [
+              {
+                "buckets": [
+                  {
+                    "id": "a",
+                    "remaining_fraction": 1
+                  },
+                  {
+                    "id": "a",
+                    "window": "x",
+                    "remaining_fraction": 0.5
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "ok": true,
+      "allowances": [
+        {
+          "name": "a",
+          "used": 0.0,
+          "resets_at": null
+        },
+        {
+          "name": "a (x)",
+          "used": 0.5,
+          "resets_at": null
+        }
+      ]
+    },
+    {
+      "input": null,
+      "ok": false
+    }
+  ]
+}

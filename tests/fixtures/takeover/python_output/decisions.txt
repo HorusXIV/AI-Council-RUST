@@ -1,0 +1,7 @@
+┏━━━━━━━━━┳━━━━━━━━┳━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━┓
+┃ id      ┃ author ┃ title            ┃ body                                                                ┃ status     ┃
+┡━━━━━━━━━╇━━━━━━━━╇━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━┩
+│ d-fin-1 │ vera   │ Checklist format │ Keep the checklist as Markdown with one line per release step.      │            │
+│ d-act-1 │ vera   │ CSV delimiter    │ Use semicolons because the target spreadsheet uses a German locale. │ superseded │
+│ d-act-2 │ vera   │ CSV delimiter    │ Use commas to match RFC 4180; the spreadsheet imports it correctly. │            │
+└─────────┴────────┴──────────────────┴─────────────────────────────────────────────────────────────────────┴────────────┘

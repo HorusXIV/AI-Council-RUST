@@ -1,0 +1,41 @@
+title = "Add a token bucket limiter"
+kind = "feature"
+difficulty = "medium"
+objective = "Add a token bucket limiter that uses a clock passed in by the caller"
+specification = """
+Add `TokenBucket` to the `limiter` package and export it from `limiter/__init__.py` next to
+`FixedWindowLimiter`.
+
+`TokenBucket(rate: float, size: float, clock: Callable[[], float])`
+
+- `rate` is tokens added per second and `size` is the largest number of tokens a bucket holds. Both must be
+  greater than 0, otherwise the constructor raises `ValueError`.
+- `clock` is a function that returns the current time in seconds. The limiter never reads the real time.
+- There is one bucket per key. A key that has not been used before starts with `size` tokens at the time of
+  its first `allow` call.
+
+`allow(key, cost=1) -> bool`
+
+- Adds the tokens earned since the bucket's last update: `elapsed * rate`, where `elapsed` is the time
+  since the last update. The bucket never holds more than `size` tokens.
+- If the bucket has at least `cost` tokens, subtract `cost` and return `True`. Otherwise change no tokens
+  and return `False`. A failed call does not use tokens, but the tokens earned up to that moment are kept.
+- If the clock returned a smaller time than the last time seen for the key, that is treated as no time
+  passing; the last time stays where it was.
+- `cost` must be greater than 0 and no larger than `size`; otherwise raise `ValueError`.
+
+`wait_time(key, cost=1) -> float`
+
+- Returns the number of seconds until `allow(key, cost)` would return `True`, without using tokens. If the
+  bucket already has enough tokens, return `0.0`.
+- A key that has not been used before returns `0.0` for any valid `cost`, without creating a bucket.
+- Uses the same checks and refill as `allow`, and also raises `ValueError` for an invalid `cost`.
+
+Floating point differences up to `1e-9` count as enough tokens: a bucket whose tokens are within `1e-9`
+of `cost` can allow the cost, and `wait_time` returns `0.0` in that case. For example, after many steps of
+`0.1` seconds at rate `10`, `allow(key, 1)` keeps returning `True`.
+
+`FixedWindowLimiter` stays as it is.
+"""
+paths = ["limiter/**", "tests/**"]
+check = "python -m pytest -q"
