@@ -26,7 +26,7 @@ use crate::orchestrator::states;
 use crate::orchestrator::store::{MAX_REASON, TaskFields};
 use crate::security::writing::{self, ApplyError};
 use crate::validation::review::{parse_verdict, required_review};
-use crate::workspace::{Shown, WorkspaceError};
+use crate::workspace::WorkspaceError;
 
 use super::{
     ADVISERS, MISTAKE, OfficeError, Orchestrator, RESCUED, STUCK, WITHOUT_MEMORY,
@@ -55,12 +55,6 @@ fn os_strerror(error: &std::io::Error) -> String {
             .to_string_lossy()
             .into_owned()
     }
-}
-
-async fn changed(job_id: &str, task: &Task, workspaces: &crate::workspace::Workspaces) -> Result<Shown, OfficeError> {
-    let integration = crate::workspace::Workspaces::branch(job_id, None);
-    let branch = crate::workspace::Workspaces::branch(job_id, Some(&task.id));
-    Ok(workspaces.shown(job_id, &integration, &branch).await?)
 }
 
 struct ApprovalStep {
@@ -526,6 +520,22 @@ impl Orchestrator {
         attempt: &str,
         writer: Option<&str>,
     ) -> Result<(), OfficeError> {
+        self.validate_cancel(job, task, agent, attempt, writer, CancellationToken::new())
+            .await
+    }
+
+    pub(crate) async fn validate_cancel(
+        &self,
+        job: &Job,
+        task: &Task,
+        agent: &AgentDef,
+        attempt: &str,
+        writer: Option<&str>,
+        cancel: CancellationToken,
+    ) -> Result<(), OfficeError> {
+        if cancel.is_cancelled() {
+            return Err(OfficeError::Cancelled);
+        }
         if self.store.get(&task.id)?.state == S::Running {
             self.store.transition(
                 &task.id,
@@ -544,14 +554,11 @@ impl Orchestrator {
         let signed = self.author(job, Some(writer));
         let report = self
             .gate
-            .judge(
-                job,
-                task,
-                attempt,
-                signed.as_ref(),
-                CancellationToken::new(),
-            )
+            .judge(job, task, attempt, signed.as_ref(), cancel.clone())
             .await?;
+        if cancel.is_cancelled() {
+            return Err(OfficeError::Cancelled);
+        }
         self.store.record_validation(&task.id, attempt, &report)?;
         if !report.passed {
             if before
@@ -572,7 +579,11 @@ impl Orchestrator {
             return Ok(());
         }
         self.store.set_commit(&task.id, report.commit.as_deref())?;
-        self.review_or_merge(job, task, attempt, &report).await?;
+        if cancel.is_cancelled() {
+            return Err(OfficeError::Cancelled);
+        }
+        self.review_or_merge_cancel(job, task, attempt, &report, cancel)
+            .await?;
         Ok(())
     }
 
@@ -583,6 +594,18 @@ impl Orchestrator {
         attempt: &str,
         report: &ValidationReport,
     ) -> Result<(), OfficeError> {
+        self.review_or_merge_cancel(job, task, attempt, report, CancellationToken::new())
+            .await
+    }
+
+    async fn review_or_merge_cancel(
+        &self,
+        job: &Job,
+        task: &Task,
+        attempt: &str,
+        report: &ValidationReport,
+        cancel: CancellationToken,
+    ) -> Result<(), OfficeError> {
         let need = required_review(
             &task.contract,
             report.needs_review,
@@ -590,10 +613,16 @@ impl Orchestrator {
         );
         let key = format!("review:{attempt}");
         if need == ReviewNeed::None || report.commit.is_none() {
-            self.merge(job, &task.id, None).await?;
+            self.merge_cancel(job, &task.id, None, cancel).await?;
             return Ok(());
         }
+        if cancel.is_cancelled() {
+            return Err(OfficeError::Cancelled);
+        }
         let why = self.ask_reviewer(task, need, &key).await?;
+        if cancel.is_cancelled() {
+            return Err(OfficeError::Cancelled);
+        }
         if !why.is_empty() {
             self.without_review(task, need, &why, &key).await?;
         }
@@ -618,7 +647,7 @@ impl Orchestrator {
         };
         if need == ReviewNeed::Premium {
             let report = self.store.last_validation(&task.id)?;
-            let shown = changed(&task.job_id, &task, &self.workspaces).await?;
+            let shown = self.change(&task).await?;
             match prompts::review(
                 reviewer,
                 &task,
@@ -848,6 +877,9 @@ impl Orchestrator {
     }
 
     pub async fn apply_verdict(&self, task: &Task, review: &Task) -> Result<(), OfficeError> {
+        if let Some(hook) = self.apply_verdict_hook.borrow().clone() {
+            hook(self)?;
+        }
         let mode = self.mode(&task.job_id)?;
         let rounds = mode.rounds;
         let verdict = parse_verdict(&review.reason);
@@ -990,6 +1022,20 @@ impl Orchestrator {
         task_id: &str,
         review: Option<&Task>,
     ) -> Result<(), OfficeError> {
+        self.merge_cancel(job, task_id, review, CancellationToken::new())
+            .await
+    }
+
+    pub(crate) async fn merge_cancel(
+        &self,
+        job: &Job,
+        task_id: &str,
+        review: Option<&Task>,
+        cancel: CancellationToken,
+    ) -> Result<(), OfficeError> {
+        if cancel.is_cancelled() {
+            return Err(OfficeError::Cancelled);
+        }
         let lock = {
             let mut locks = self.merging.borrow_mut();
             Rc::clone(
@@ -998,7 +1044,13 @@ impl Orchestrator {
                     .or_insert_with(|| Rc::new(tokio::sync::Mutex::new(()))),
             )
         };
-        let _guard = lock.lock().await;
+        let _guard = match cancel.run_until_cancelled(lock.lock()).await {
+            Some(guard) => guard,
+            None => return Err(OfficeError::Cancelled),
+        };
+        if cancel.is_cancelled() {
+            return Err(OfficeError::Cancelled);
+        }
         let task = self.store.get(task_id)?;
         if states::TERMINAL.contains(&task.state) {
             return Ok(());
@@ -1015,10 +1067,13 @@ impl Orchestrator {
                     None => None,
                 };
                 let message = conventions::merge_message(&task.contract, &paths, signed.as_ref());
-                let merge = self
+                let mut merge = self
                     .workspaces
                     .try_merge(&job.id, commit, &message)
                     .await?;
+                if let Some(conflicts) = self.merge_conflict_once.borrow_mut().take() {
+                    merge.conflicts = conflicts;
+                }
                 if !merge.conflicts.is_empty() {
                     self.retry(
                         task_id,
@@ -1052,9 +1107,12 @@ impl Orchestrator {
                             &task,
                             &merge.new,
                             &format!("merged-{task_id}"),
-                            CancellationToken::new(),
+                            cancel.clone(),
                         )
                         .await?;
+                    if cancel.is_cancelled() {
+                        return Err(OfficeError::Cancelled);
+                    }
                     let failed: Vec<CommandResult> =
                         results.into_iter().filter(|result| !result.passed).collect();
                     if !violations.is_empty() || !failed.is_empty() {
@@ -1127,8 +1185,10 @@ impl Orchestrator {
             office: self,
             task_id,
         };
-        match step.await {
+        match super::run::isolate(step).await {
             Ok(()) => Ok(()),
+            // Python's CancelledError is not an Exception: the step ends without giving up the task.
+            Err(OfficeError::Cancelled) => Err(OfficeError::Cancelled),
             Err(error) => {
                 log::error!("following up on {task_id}: {error}");
                 self.give_up(task_id, &format!("{MISTAKE}{error}"))
@@ -1148,6 +1208,31 @@ impl Orchestrator {
         result: &TurnResult,
         messages: &[Message],
     ) -> Result<(), OfficeError> {
+        self.route_cancel(
+            job,
+            task,
+            agent,
+            attempt,
+            result,
+            messages,
+            CancellationToken::new(),
+        )
+        .await
+    }
+
+    pub(crate) async fn route_cancel(
+        &self,
+        job: &Job,
+        task: &Task,
+        agent: &AgentDef,
+        attempt: &str,
+        result: &TurnResult,
+        messages: &[Message],
+        cancel: CancellationToken,
+    ) -> Result<(), OfficeError> {
+        if cancel.is_cancelled() {
+            return Err(OfficeError::Cancelled);
+        }
         if self.store.get(&task.id)?.state != S::Running {
             return Ok(());
         }
@@ -1266,7 +1351,7 @@ impl Orchestrator {
                     self.complete(&task.id, "", None)?;
                 }
             }
-            _ => self.validate(job, task, agent, attempt, None).await?,
+            _ => self.validate_cancel(job, task, agent, attempt, None, cancel).await?,
         }
         Ok(())
     }
