@@ -372,6 +372,7 @@ pub struct Orchestrator {
     pub skip_shutdown: Cell<bool>,
     pub apply_verdict_hook: RefCell<Option<Rc<dyn Fn(&Orchestrator) -> Result<(), OfficeError>>>>,
     pub author_fn: RefCell<Option<Rc<dyn Fn(Option<&str>) -> Option<Author>>>>,
+    pub result_text_hook: RefCell<Option<Rc<dyn Fn(&str) -> Result<String, OfficeError>>>>,
     pub merge_conflict_once: RefCell<Option<Vec<String>>>,
     /// Cancellation tokens for running attempts and follow-up steps.
     pub attempt_tokens: RefCell<HashMap<String, tokio_util::sync::CancellationToken>>,
@@ -527,6 +528,7 @@ impl Orchestrator {
             skip_shutdown: Cell::new(false),
             apply_verdict_hook: RefCell::new(None),
             author_fn: RefCell::new(None),
+            result_text_hook: RefCell::new(None),
             merge_conflict_once: RefCell::new(None),
             attempt_tokens: RefCell::new(HashMap::new()),
             following_tokens: RefCell::new(HashMap::new()),
@@ -1204,6 +1206,9 @@ impl Orchestrator {
     }
 
     pub fn result_text(&self, task_id: &str) -> Result<String, OfficeError> {
+        if let Some(hook) = self.result_text_hook.borrow().as_ref() {
+            return hook(task_id);
+        }
         result_text_from(&self.db, &self.gate, task_id)
     }
 

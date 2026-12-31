@@ -157,6 +157,14 @@ pub struct FakeTurn {
     pub office_socket: Option<PathBuf>,
     pub schema: Option<Value>,
     pub used: Usage,
+    pub objection: Rc<dyn Fn() -> Option<String>>,
+}
+
+impl FakeTurn {
+    /// Why the provider must not be asked again, before every call.
+    pub fn objection(&self) -> Option<String> {
+        (self.objection)()
+    }
 }
 
 impl From<&Turn> for FakeTurn {
@@ -178,6 +186,7 @@ impl From<&Turn> for FakeTurn {
             office_socket: turn.office_socket.clone(),
             schema: turn.schema.clone(),
             used: turn.used.clone(),
+            objection: Rc::clone(&turn.objection),
         }
     }
 }
