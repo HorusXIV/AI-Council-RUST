@@ -22,6 +22,7 @@ use crate::models::{
     Author, CommandResult, Job, Task, TaskKind, ValidationCommand, ValidationReport, Violation,
 };
 use crate::orchestrator::store::{StoreError, TaskStore};
+use crate::references::{INSIDE, place};
 use crate::security::protected::redact;
 use crate::security::sandbox::{Completed, Limits, Sandbox};
 use crate::security::supplies::{Supplies, SuppliesError};
@@ -42,13 +43,6 @@ static MARKER: LazyLock<Regex> = LazyLock::new(|| {
 // Seconds until a check is repeated that failed while a registry of packages did not answer. That says nothing about the
 // change, and without internet nobody else could make progress either.
 pub const OFFLINE: [u64; 5] = [15, 60, 300, 900, 1800];
-
-// The two small helpers from `references.py`, kept local so the gate needs no other module.
-const INSIDE: &str = "/references";
-
-fn place(worktrees: &Path, job_id: &str) -> PathBuf {
-    worktrees.join(job_id).join("references")
-}
 
 /// Runs a sandbox command through the package supplies; this trait lets tests replace them.
 #[async_trait(?Send)]

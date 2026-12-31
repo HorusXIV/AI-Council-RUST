@@ -8,6 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ai_council::direct::{AskOptions, Direct, DirectError, DirectOptions, Sleep};
+use base64::Engine as _;
+use ai_council::documents::ocr::{Ocr, What};
 use bytes::Bytes;
 use futures_util::{Stream, stream};
 use http_body_util::{BodyExt, Full, StreamBody};
@@ -349,7 +351,43 @@ async fn test_the_question() {
     );
 }
 
-// deferred: tests/unit/test_direct.py::test_a_picture: needs documents::ocr
+#[tokio::test]
+async fn test_a_picture() {
+    let server = Server::new(vec![said(Some("Hello"), "stop")]).await;
+    let direct = Rc::new(server.direct(8));
+    let answer = Ocr::new(Rc::clone(&direct), "glm-ocr")
+        .read(b"picture", Some(What::Table))
+        .await
+        .unwrap();
+    direct.aclose().await;
+    assert_eq!(answer, "Hello");
+    let seen = server.seen();
+    assert_eq!(seen.len(), 1);
+    let request = &seen[0];
+    assert_eq!(request.method, "POST");
+    assert_eq!(request.path, "/v1/chat/completions");
+    assert_eq!(
+        request.authorization.as_deref(),
+        Some(format!("Bearer {KEY}").as_str())
+    );
+    let body = &request.body;
+    assert_eq!(body["model"], "glm-ocr");
+    assert_eq!(body["temperature"], 0);
+    assert_eq!(body["max_tokens"], 8000);
+    let messages = body["messages"].as_array().expect("messages");
+    assert_eq!(messages.len(), 1);
+    let content = messages[0]["content"].as_array().expect("content");
+    let (picture, question) = (&content[0], &content[1]);
+    let encoded = base64::engine::general_purpose::STANDARD.encode(b"picture");
+    assert_eq!(
+        picture["image_url"]["url"],
+        format!("data:image/png;base64,{encoded}")
+    );
+    assert_eq!(
+        question,
+        &json!({"type": "text", "text": "Table Recognition:"})
+    );
+}
 
 #[tokio::test]
 async fn test_nothing_on_the_page() {
