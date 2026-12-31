@@ -1,5 +1,5 @@
 {
-  "user_version": 7,
+  "user_version": 8,
   "sqlite_master": [
     {
       "type": "index",
@@ -30,6 +30,12 @@
       "name": "messages_task",
       "tbl_name": "messages",
       "sql": "CREATE INDEX messages_task ON messages(task_id, created_at)"
+    },
+    {
+      "type": "index",
+      "name": "milestones_parent",
+      "tbl_name": "milestones",
+      "sql": "CREATE INDEX milestones_parent ON milestones(parent_job_id)"
     },
     {
       "type": "index",
@@ -83,6 +89,18 @@
       "type": "index",
       "name": "sqlite_autoindex_messages_2",
       "tbl_name": "messages",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_milestones_1",
+      "tbl_name": "milestones",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_milestones_2",
+      "tbl_name": "milestones",
       "sql": null
     },
     {
@@ -198,6 +216,12 @@
       "name": "messages",
       "tbl_name": "messages",
       "sql": "CREATE TABLE messages (\n  id TEXT PRIMARY KEY, job_id TEXT NOT NULL REFERENCES jobs(id), task_id TEXT NOT NULL REFERENCES tasks(id),\n  thread_id TEXT NOT NULL, reply_to TEXT REFERENCES messages(id), sender TEXT NOT NULL, recipient TEXT NOT NULL,\n  type TEXT NOT NULL, body TEXT NOT NULL, evidence TEXT NOT NULL, refs TEXT NOT NULL, urgent INTEGER NOT NULL,\n  data_policy TEXT NOT NULL, created_at REAL NOT NULL, read_at REAL, acked_at REAL, dedupe_key TEXT UNIQUE\n) STRICT"
+    },
+    {
+      "type": "table",
+      "name": "milestones",
+      "tbl_name": "milestones",
+      "sql": "CREATE TABLE milestones (\n  id TEXT PRIMARY KEY,\n  parent_job_id TEXT NOT NULL REFERENCES jobs(id),\n  key TEXT NOT NULL,\n  title TEXT NOT NULL,\n  specification TEXT NOT NULL,\n  contract TEXT NOT NULL,\n  depends_on TEXT NOT NULL,\n  child_job_id TEXT REFERENCES jobs(id),\n  state TEXT NOT NULL,\n  reason TEXT NOT NULL DEFAULT '',\n  created_at REAL NOT NULL,\n  updated_at REAL NOT NULL,\n  UNIQUE(parent_job_id, key)\n) STRICT"
     },
     {
       "type": "table",

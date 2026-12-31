@@ -279,7 +279,13 @@ where
         }
 
         fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<T, A::Error> {
-            T::deserialize(de::value::MapAccessDeserializer::new(map))
+            T::deserialize(de::value::MapAccessDeserializer::new(map)).map_err(|error| {
+                if error.to_string().starts_with("unknown field `") {
+                    <A::Error as de::Error>::custom("Extra inputs are not permitted")
+                } else {
+                    error
+                }
+            })
         }
 
         fn visit_bool<E: de::Error>(self, _: bool) -> Result<T, E> {
@@ -490,6 +496,21 @@ fn deserialize_builds<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i64,
     Ok(value)
 }
 
+fn deserialize_review_batch_size<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {
+    let value = deserialize_int(deserializer)?;
+    if value < 1 {
+        return Err(de::Error::custom(
+            "Input should be greater than or equal to 1",
+        ));
+    }
+    if value > 10 {
+        return Err(de::Error::custom(
+            "Input should be less than or equal to 10",
+        ));
+    }
+    Ok(value)
+}
+
 fn deserialize_port<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {
     let value = deserialize_int(deserializer)?;
     if value < 0 {
@@ -556,6 +577,63 @@ fn deserialize_gt_zero<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64
     Ok(value)
 }
 
+fn deserialize_ge_zero<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+    let value = deserialize_float(deserializer)?;
+    if !(value >= 0.0) {
+        return Err(de::Error::custom(
+            "Input should be greater than or equal to 0",
+        ));
+    }
+    Ok(value)
+}
+
+fn deserialize_option_max_usage<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<f64>, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    if value.is_null() {
+        return Ok(None);
+    }
+    let number = coerce_float(value)?;
+    if !(number > 0.0) {
+        return Err(de::Error::custom("Input should be greater than 0"));
+    }
+    if number > 0.95 {
+        return Err(de::Error::custom(
+            "Input should be less than or equal to 0.95",
+        ));
+    }
+    Ok(Some(number))
+}
+
+fn deserialize_option_limits<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Limits>, D::Error> {
+    struct OptionLimitsVisitor;
+
+    impl<'de> Visitor<'de> for OptionLimitsVisitor {
+        type Value = Option<Limits>;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("an optional Limits")
+        }
+
+        fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+            Limits::deserialize(deserializer).map(Some)
+        }
+    }
+
+    deserializer.deserialize_option(OptionLimitsVisitor)
+}
+
 fn coerce_string<E: de::Error>(value: Value) -> Result<String, E> {
     match value {
         Value::String(text) => Ok(text),
@@ -600,13 +678,13 @@ fn deserialize_kind<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String
         Value::String(value)
             if matches!(
                 value.as_str(),
-                "opencode" | "claude" | "codex" | "antigravity" | "mock"
+                "opencode" | "claude" | "codex" | "antigravity" | "grok" | "openai_api" | "mock"
             ) =>
         {
             Ok(value)
         }
         _ => Err(de::Error::custom(
-            "Input should be 'opencode', 'claude', 'codex', 'antigravity' or 'mock'",
+            "Input should be 'opencode', 'claude', 'codex', 'antigravity', 'grok', 'openai_api' or 'mock'",
         )),
     }
 }
@@ -645,6 +723,10 @@ pub struct ProviderConfig {
     pub max_turns: Option<i64>,
     /// Turns in 24 hours; None: no limit of our own.
     pub max_per_day: Option<i64>,
+    /// Stop using a subscription once any quota window reaches this fraction.
+    pub max_usage: Option<f64>,
+    /// Only count subscription quota buckets whose name starts with this prefix.
+    pub allowance_prefix: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -668,6 +750,10 @@ struct ProviderConfigRaw {
     max_turns: Option<i64>,
     #[serde(default, deserialize_with = "deserialize_option_ge_one")]
     max_per_day: Option<i64>,
+    #[serde(default, deserialize_with = "deserialize_option_max_usage")]
+    max_usage: Option<f64>,
+    #[serde(default, deserialize_with = "deserialize_option_string")]
+    allowance_prefix: Option<String>,
 }
 
 impl<'de> Deserialize<'de> for ProviderConfig {
@@ -683,9 +769,13 @@ impl<'de> Deserialize<'de> for ProviderConfig {
             ocr: raw.ocr,
             max_turns: raw.max_turns,
             max_per_day: raw.max_per_day,
+            max_usage: raw.max_usage,
+            allowance_prefix: raw.allowance_prefix,
         };
-        if matches!(config.kind.as_str(), "claude" | "codex" | "antigravity")
-            && config.reach != Reach::External
+        if matches!(
+            config.kind.as_str(),
+            "claude" | "codex" | "antigravity" | "grok"
+        ) && config.reach != Reach::External
         {
             return Err(de::Error::custom(format!(
                 "{} sends everything to its provider, so its reach has to be external",
@@ -706,13 +796,11 @@ impl<'de> Deserialize<'de> for ProviderConfig {
                 "ocr needs base_url and api_key_file, and a reach that is not external",
             ));
         }
-        if config.reach == Reach::External {
-            if config.max_turns.is_none() {
-                config.max_turns = Some(1);
-            }
-            if config.max_per_day.is_none() {
-                config.max_per_day = Some(25);
-            }
+        if config.reach == Reach::External && config.max_turns.is_none() {
+            config.max_turns = Some(1);
+        }
+        if config.kind == "antigravity" && config.allowance_prefix.is_none() {
+            config.allowance_prefix = Some("gemini".to_string());
         }
         Ok(config)
     }
@@ -794,6 +882,10 @@ pub struct Timing {
     pub tick: f64,
     pub premium_batch_window: f64,
     pub premium_batch_size: i64,
+    /// Seconds to hold a premium review for siblings.
+    pub review_batch_window: f64,
+    /// Max tasks in one batched premium review.
+    pub review_batch_size: i64,
     pub message_wait: f64,
 }
 
@@ -810,6 +902,10 @@ struct TimingRaw {
     premium_batch_window: f64,
     #[serde(default = "default_premium_batch_size", deserialize_with = "deserialize_int")]
     premium_batch_size: i64,
+    #[serde(default = "default_review_batch_window", deserialize_with = "deserialize_ge_zero")]
+    review_batch_window: f64,
+    #[serde(default = "default_review_batch_size", deserialize_with = "deserialize_review_batch_size")]
+    review_batch_size: i64,
     #[serde(default = "default_message_wait", deserialize_with = "deserialize_float")]
     message_wait: f64,
 }
@@ -829,6 +925,12 @@ fn default_premium_batch_window() -> f64 {
 fn default_premium_batch_size() -> i64 {
     5
 }
+fn default_review_batch_window() -> f64 {
+    45.0
+}
+fn default_review_batch_size() -> i64 {
+    4
+}
 fn default_message_wait() -> f64 {
     3600.0
 }
@@ -841,6 +943,8 @@ impl Default for Timing {
             tick: default_tick(),
             premium_batch_window: default_premium_batch_window(),
             premium_batch_size: default_premium_batch_size(),
+            review_batch_window: default_review_batch_window(),
+            review_batch_size: default_review_batch_size(),
             message_wait: default_message_wait(),
         }
     }
@@ -855,6 +959,8 @@ impl<'de> Deserialize<'de> for Timing {
             tick: raw.tick,
             premium_batch_window: raw.premium_batch_window,
             premium_batch_size: raw.premium_batch_size,
+            review_batch_window: raw.review_batch_window,
+            review_batch_size: raw.review_batch_size,
             message_wait: raw.message_wait,
         })
     }
@@ -991,11 +1097,16 @@ impl IntoIterator for Staff {
 pub struct Computer {
     /// While agents work, if it runs on mains power.
     pub keep_awake: bool,
+    /// Also inhibit lid-switch suspend while working on mains.
+    pub keep_awake_lid: bool,
     /// Clones of jobs that are over and whose result is safe.
     pub keep_days: f64,
 }
 
 fn default_computer_keep_awake() -> bool {
+    false
+}
+fn default_keep_awake_lid() -> bool {
     false
 }
 fn default_keep_days() -> f64 {
@@ -1006,6 +1117,7 @@ impl Default for Computer {
     fn default() -> Self {
         Self {
             keep_awake: default_computer_keep_awake(),
+            keep_awake_lid: default_keep_awake_lid(),
             keep_days: default_keep_days(),
         }
     }
@@ -1016,6 +1128,8 @@ impl Default for Computer {
 struct ComputerRaw {
     #[serde(default = "default_computer_keep_awake", deserialize_with = "deserialize_bool")]
     keep_awake: bool,
+    #[serde(default = "default_keep_awake_lid", deserialize_with = "deserialize_bool")]
+    keep_awake_lid: bool,
     #[serde(default = "default_keep_days", deserialize_with = "deserialize_gt_zero")]
     keep_days: f64,
 }
@@ -1025,6 +1139,7 @@ impl<'de> Deserialize<'de> for Computer {
         let raw: ComputerRaw = deserialize_table(deserializer, "Computer")?;
         Ok(Self {
             keep_awake: raw.keep_awake,
+            keep_awake_lid: raw.keep_awake_lid,
             keep_days: raw.keep_days,
         })
     }
@@ -1144,6 +1259,7 @@ pub const BALANCED: Mode = Mode {
     medium: ReviewNeed::Peer,
     high: ReviewNeed::Premium,
     advice: true,
+    extensions: 0,
     accept: false,
     rescues: 0,
     restarts: 0,
@@ -1208,6 +1324,7 @@ pub struct Settings {
     pub concurrency: Concurrency,
     pub timing: Timing,
     pub sandbox: Limits,
+    pub build_sandbox: Option<Limits>,
     pub computer: Computer,
     pub web: Web,
     pub github: GitHub,
@@ -1232,6 +1349,8 @@ struct SettingsRaw {
     timing: Timing,
     #[serde(default)]
     sandbox: Limits,
+    #[serde(default, deserialize_with = "deserialize_option_limits")]
+    build_sandbox: Option<Limits>,
     #[serde(default)]
     computer: Computer,
     #[serde(default)]
@@ -1261,6 +1380,7 @@ impl<'de> Deserialize<'de> for Settings {
             concurrency: raw.concurrency,
             timing: raw.timing,
             sandbox: raw.sandbox,
+            build_sandbox: raw.build_sandbox,
             computer: raw.computer,
             web: raw.web,
             github: raw.github,
@@ -1289,6 +1409,13 @@ impl<'de> Deserialize<'de> for Settings {
 }
 
 impl Settings {
+    /// Resource limits for validation builds and dependency warm-ups.
+    pub fn build_limits(&self) -> Limits {
+        self.build_sandbox
+            .clone()
+            .unwrap_or_else(|| self.sandbox.clone())
+    }
+
     /// Everything that nobody but the office may see: database, logins, keys.
     pub fn state(&self) -> PathBuf {
         self.root.join("state")

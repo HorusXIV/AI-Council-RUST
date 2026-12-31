@@ -391,7 +391,7 @@ impl TaskStore {
             let children = self
                 .db
                 .value::<i64>(
-                    "SELECT count(*) FROM tasks WHERE parent_id = ? AND json_extract(contract, '$.kind') NOT IN ('review', 'reply', 'advice', 'rescue')",
+                    "SELECT count(*) FROM tasks WHERE parent_id = ? AND json_extract(contract, '$.kind') NOT IN ('review', 'reply', 'advice', 'rescue', 'replan', 'replan_review')",
                     &[&parent_id],
                 )?
                 .unwrap_or(0);

@@ -1,6 +1,7 @@
 //! Python package: `security/__init__.py`.
 
 pub mod broker;
+pub mod build_cache;
 pub mod cache;
 pub mod packages;
 pub mod policy;

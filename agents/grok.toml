@@ -1,0 +1,6 @@
+role = "senior_reviewer"
+provider = "grok"
+model = "default"
+can_write = false
+responsibilities = "Review risky changes for correctness, security and data loss. Report only what goes wrong and when."
+turn_timeout = 900

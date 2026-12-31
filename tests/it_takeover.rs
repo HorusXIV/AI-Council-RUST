@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
 
-use ai_council::db::Database;
+use ai_council::db::{Database, SCHEMA_VERSION};
 use ai_council::orchestrator::store::TaskStore;
 use rusqlite::{params, Connection};
 use serde_json::Value;
@@ -409,7 +409,7 @@ fn takes_over_the_python_reference_office() {
     load_office(&root, &source, &base_commit);
 
     let db_path = root.join("state/council.db");
-    let before = {
+    let original = {
         let conn = Connection::open(&db_path).expect("open database for schema snapshot");
         let snapshot = schema_snapshot(&conn);
         assert_eq!(snapshot.0, 7, "fixture schema version");
@@ -427,6 +427,72 @@ fn takes_over_the_python_reference_office() {
         );
         check_command(key, &run.stdout, spec);
     }
+
+    let migrated = {
+        let conn = Connection::open(&db_path).expect("open migrated database for schema snapshot");
+        let snapshot = schema_snapshot(&conn);
+        assert_eq!(snapshot.0, SCHEMA_VERSION, "migrated schema version");
+        for row in &original.1 {
+            assert!(
+                snapshot.1.contains(row),
+                "original schema object was changed: {row:?}"
+            );
+        }
+        let added: Vec<(String, String, String, String)> = snapshot
+            .1
+            .iter()
+            .filter(|row| !original.1.contains(row))
+            .map(|row| (row.0.clone(), row.1.clone(), row.2.clone(), row.4.clone()))
+            .collect();
+        assert_eq!(
+            added,
+            vec![
+                (
+                    "index".to_string(),
+                    "milestones_parent".to_string(),
+                    "milestones".to_string(),
+                    "CREATE INDEX milestones_parent ON milestones(parent_job_id)".to_string(),
+                ),
+                (
+                    "index".to_string(),
+                    "sqlite_autoindex_milestones_1".to_string(),
+                    "milestones".to_string(),
+                    String::new(),
+                ),
+                (
+                    "index".to_string(),
+                    "sqlite_autoindex_milestones_2".to_string(),
+                    "milestones".to_string(),
+                    String::new(),
+                ),
+                (
+                    "table".to_string(),
+                    "milestones".to_string(),
+                    "milestones".to_string(),
+                    concat!(
+                        "CREATE TABLE milestones (\n",
+                        "  id TEXT PRIMARY KEY,\n",
+                        "  parent_job_id TEXT NOT NULL REFERENCES jobs(id),\n",
+                        "  key TEXT NOT NULL,\n",
+                        "  title TEXT NOT NULL,\n",
+                        "  specification TEXT NOT NULL,\n",
+                        "  contract TEXT NOT NULL,\n",
+                        "  depends_on TEXT NOT NULL,\n",
+                        "  child_job_id TEXT REFERENCES jobs(id),\n",
+                        "  state TEXT NOT NULL,\n",
+                        "  reason TEXT NOT NULL DEFAULT '',\n",
+                        "  created_at REAL NOT NULL,\n",
+                        "  updated_at REAL NOT NULL,\n",
+                        "  UNIQUE(parent_job_id, key)\n",
+                        ") STRICT",
+                    )
+                    .to_string(),
+                ),
+            ],
+            "the migration added unexpected schema objects"
+        );
+        snapshot
+    };
 
     let owner = facts["post"]["recovery"]["owner"]
         .as_str()
@@ -568,5 +634,5 @@ fn takes_over_the_python_reference_office() {
         )
         .expect("query delivered event");
     assert_eq!(delivered, 1);
-    assert_eq!(schema_snapshot(&conn), before);
+    assert_eq!(schema_snapshot(&conn), migrated);
 }

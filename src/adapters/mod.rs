@@ -6,3 +6,4 @@ pub mod formats;
 pub mod opencode;
 pub mod registry;
 pub mod written;
+pub mod written_api;
