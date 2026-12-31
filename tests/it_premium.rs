@@ -251,7 +251,16 @@ async fn test_an_objective_becomes_tasks_and_the_whole_is_checked() {
         let turns = office.fakes["claude"].turns();
         assert_eq!(turns.len(), 1, "claude should plan once");
         let turn = &turns[0];
-        assert!(turn.schema.is_some());
+        let schema = turn.schema.as_ref().expect("planning schema");
+        let usable = match schema {
+            Value::Null => false,
+            Value::Bool(value) => *value,
+            Value::Number(number) => number.as_f64() != Some(0.0),
+            Value::String(text) => !text.is_empty(),
+            Value::Array(items) => !items.is_empty(),
+            Value::Object(entries) => !entries.is_empty(),
+        };
+        assert!(usable, "planning schema is empty: {schema}");
         assert!(turn.prompt.contains("You have no tools"));
         assert!(!turn.prompt.contains("ai-council msg"));
         assert!(turn.prompt.contains("test -f a.py"));

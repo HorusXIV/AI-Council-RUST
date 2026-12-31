@@ -154,6 +154,7 @@ async fn test_what_the_program_gets_and_sees() {
         "{}",
         result.detail
     );
+    assert_eq!(calls.len(), 1, "one call expected");
     let call = &calls[0];
     let text = call["text"].as_str().expect("call text");
     let lines: Vec<&str> = text.lines().collect();
@@ -202,6 +203,7 @@ async fn test_there_are_no_tools_and_no_credits() {
             Default::default(),
         )
         .await;
+    assert_eq!(calls.len(), 1, "one call expected");
     let call = &calls[0];
     let args: Vec<&str> = call["args"]
         .as_array()
@@ -361,9 +363,28 @@ async fn test_newer_versions_name_the_login_differently() {
     );
 }
 
+fn bubblewrap_ready() -> bool {
+    if base::which("bwrap").is_none() {
+        skip("not installed: bwrap");
+        return false;
+    }
+    let works = Command::new("bwrap")
+        .args(["--unshare-user", "--ro-bind", "/", "/", "--", "true"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false);
+    if !works {
+        skip("a working bubblewrap");
+        return false;
+    }
+    true
+}
+
 #[test]
 fn test_the_login_never_reaches_the_keyring() {
-    if !sandbox_ready() {
+    if !bubblewrap_ready() {
         return;
     }
     let setup = setup();
