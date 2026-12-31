@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
 
-use ai_council::db::Database;
+use ai_council::db::{Database, SCHEMA_VERSION};
 use ai_council::orchestrator::store::TaskStore;
 use rusqlite::{params, Connection};
 use serde_json::Value;
@@ -208,6 +208,11 @@ fn load_office(root: &Path, source: &Path, base_commit: &str) {
         params![source.to_str().expect("source path"), base_commit],
     )
     .expect("point jobs at recreated source");
+    drop(conn);
+    Database::open(&db_path)
+        .expect("migrate office database")
+        .close()
+        .expect("close migrated office database");
 }
 
 fn schema_snapshot(conn: &Connection) -> (i64, Vec<(String, String, String, i64, String)>) {
@@ -412,7 +417,7 @@ fn takes_over_the_python_reference_office() {
     let before = {
         let conn = Connection::open(&db_path).expect("open database for schema snapshot");
         let snapshot = schema_snapshot(&conn);
-        assert_eq!(snapshot.0, 7, "fixture schema version");
+        assert_eq!(snapshot.0, SCHEMA_VERSION, "fixture schema version");
         snapshot
     };
 

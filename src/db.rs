@@ -14,7 +14,7 @@ use rusqlite::Connection;
 use crate::compat;
 use crate::models::now;
 
-pub const SCHEMA_VERSION: i64 = 7;
+pub const SCHEMA_VERSION: i64 = 8;
 
 pub const SCHEMA: &str = r#"
 CREATE TABLE jobs (
@@ -141,6 +141,27 @@ ALTER TABLE tasks ADD COLUMN spent_before INTEGER NOT NULL DEFAULT 0;
         // number 5 got this column only after some databases had been through it
         r#"
 ALTER TABLE pull_requests ADD COLUMN asked REAL NOT NULL DEFAULT 0;
+"#,
+    ),
+    (
+        8,
+        r#"
+CREATE TABLE IF NOT EXISTS milestones (
+  id TEXT PRIMARY KEY,
+  parent_job_id TEXT NOT NULL REFERENCES jobs(id),
+  key TEXT NOT NULL,
+  title TEXT NOT NULL,
+  specification TEXT NOT NULL,
+  contract TEXT NOT NULL,
+  depends_on TEXT NOT NULL,
+  child_job_id TEXT REFERENCES jobs(id),
+  state TEXT NOT NULL,
+  reason TEXT NOT NULL DEFAULT '',
+  created_at REAL NOT NULL,
+  updated_at REAL NOT NULL,
+  UNIQUE(parent_job_id, key)
+) STRICT;
+CREATE INDEX IF NOT EXISTS milestones_parent ON milestones(parent_job_id);
 "#,
     ),
 ];
