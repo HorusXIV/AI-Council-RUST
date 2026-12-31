@@ -1,0 +1,14 @@
+┏━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ provider       ┃ state                   ┃ last 24 h    ┃ in total     ┃ remaining                            ┃
+┡━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
+│ planet-express │ available               │ 2 requests   │ 7 requests   │ unknown                              │
+│ (fhnw)         │                         │ 1,650 tokens │ 6,370 tokens │                                      │
+│ claude         │ available               │ 0 requests   │ 0 requests   │ 5 hours: 90% left, resets in 26674 d │
+│ (external)     │                         │ 0 tokens     │ 0 tokens     │                                      │
+│ codex          │ paused                  │ 0 requests   │ 0 requests   │ 5 hours: 75% left, resets in 26674 d │
+│ (external)     │                         │ 0 tokens     │ 0 tokens     │ 7 days: 40% left, resets in 26674 d  │
+│ antigravity    │ waiting                 │ 0 requests   │ 0 requests   │ daily: 60% left, resets in 26674 d   │
+│ (external)     │ next in 26674 d (known) │ 0 tokens     │ 0 tokens     │                                      │
+└────────────────┴─────────────────────────┴──────────────┴──────────────┴──────────────────────────────────────┘
+codex: quota exhausted until Monday
+antigravity: rate limit window

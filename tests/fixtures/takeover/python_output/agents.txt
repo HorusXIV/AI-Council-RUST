@@ -1,0 +1,15 @@
+┏━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━┓
+┃ id    ┃ role                     ┃ provider       ┃ model              ┃ kind    ┃ now           ┃ unread ┃
+┡━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━┩
+│ ada   │ junior_developer         │ planet-express │ dsv41-flash        │ core    │ free          │ 0      │
+│ ben   │ junior_developer         │ planet-express │ dsv41-flash        │ elastic │ t-act-running │ 1      │
+│ emil  │ senior_engineer          │ antigravity    │ gemini-helium-high │ core    │ free          │ 0      │
+│ grace │ junior_tester            │ planet-express │ dsv41-flash        │ core    │ free          │ 1      │
+│ iris  │ junior_reviewer          │ planet-express │ dsv41-flash        │ core    │ free          │ 0      │
+│ kurt  │ senior_reviewer          │ codex          │ default            │ core    │ free          │ 0      │
+│ linus │ junior_debugger          │ planet-express │ dsv41-flash        │ core    │ free          │ 0      │
+│ nora  │ documentation_specialist │ planet-express │ dsv41-flash        │ elastic │ free          │ 0      │
+│ otto  │ junior_explorer          │ planet-express │ dsv41-flash        │ elastic │ free          │ 0      │
+│ rosa  │ senior_reviewer          │ antigravity    │ gemini-4-neon-high │ core    │ free          │ 0      │
+│ vera  │ chief_architect          │ claude         │ opus               │ core    │ free          │ 0      │
+└───────┴──────────────────────────┴────────────────┴────────────────────┴─────────┴───────────────┴────────┘
