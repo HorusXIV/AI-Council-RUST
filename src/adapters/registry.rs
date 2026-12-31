@@ -39,21 +39,45 @@ pub trait Office {
     }
 }
 
+fn has_adapter(kind: &str) -> bool {
+    kind == "opencode" || supported(kind).is_some()
+}
+
+fn missing_adapter(name: &str, kind: &str) -> String {
+    format!("provider {name}: there is no adapter for kind '{kind}' yet; set enabled = false")
+}
+
+pub fn check_kinds(settings: &Settings) -> Result<(), ConfigError> {
+    for (name, provider) in settings.providers.iter() {
+        if provider.enabled && provider.kind != "mock" && !has_adapter(&provider.kind) {
+            return Err(ConfigError(missing_adapter(name, &provider.kind)));
+        }
+    }
+    Ok(())
+}
+
 pub fn default_adapters<O: Office>(office: &O) -> OrderedMap<Rc<dyn Adapter>> {
     let mut found: OrderedMap<Rc<dyn Adapter>> = OrderedMap::new();
     let settings = office.settings();
     for (name, provider) in settings.providers.iter() {
-        if provider.enabled && provider.kind == "opencode" {
-            let adapter = OpenCodeAdapter::new(
-                Rc::clone(&settings),
-                provider.clone(),
-                broker_factory(office, name, provider),
-                office.supplies(),
-            );
-            found.insert(name.clone(), Rc::new(adapter));
-        } else if provider.enabled && supported(&provider.kind).is_some() {
-            let adapter = written(office, name, provider);
-            found.insert(name.clone(), Rc::new(adapter));
+        if !provider.enabled {
+            continue;
+        }
+        if has_adapter(&provider.kind) {
+            if provider.kind == "opencode" {
+                let adapter = OpenCodeAdapter::new(
+                    Rc::clone(&settings),
+                    provider.clone(),
+                    broker_factory(office, name, provider),
+                    office.supplies(),
+                );
+                found.insert(name.clone(), Rc::new(adapter));
+            } else {
+                let adapter = written(office, name, provider);
+                found.insert(name.clone(), Rc::new(adapter));
+            }
+        } else if provider.kind != "mock" {
+            log::error!("{}", missing_adapter(name, &provider.kind));
         }
     }
     found

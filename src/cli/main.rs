@@ -13,7 +13,7 @@ use std::sync::LazyLock;
 use serde_json::{json, Map, Value};
 
 use crate::adapters::allowances::{self, Allowances, Unreadable};
-use crate::adapters::registry::default_adapters;
+use crate::adapters::registry::{check_kinds, default_adapters};
 use crate::adapters::written::{sign_in, supported};
 use crate::benchmark::results::{compare, read as read_results};
 use crate::benchmark::runner::{Benchmark, BenchmarkOptions, RunnerError, SETUPS};
@@ -1870,6 +1870,7 @@ pub async fn submit(
 
 /// Runs the office in this process until it is idle or stopped by Ctrl-C or SIGTERM.
 pub async fn work(settings: &Settings, until_idle: bool) -> Result<(), CliError> {
+    check_kinds(settings)?;
     let db = Rc::new(Database::open(&settings.database())?);
     let office = Orchestrator::new(
         Rc::new(settings.clone()),
