@@ -386,6 +386,37 @@ async fn codex_dialogue(
     }
 }
 
+/// What `cli.main._refresh` does: ask every enabled provider what is left and keep it.
+pub async fn refresh(settings: &Settings, db: &Rc<Database>) -> Result<(), DbError> {
+    for (name, provider) in settings.providers.iter() {
+        if !provider.enabled {
+            continue;
+        }
+        match provider.kind.as_str() {
+            "claude" => {
+                // how much is left it says only in answers
+                if let Err(error) = check_claude(settings).await {
+                    println!("{name}: {error}");
+                }
+            }
+            "codex" => match ask_codex(settings).await {
+                Ok((found, _)) => {
+                    Allowances::new(Rc::clone(db)).save(name, &found, true)?;
+                }
+                Err(error) => println!("{name}: {error}"),
+            },
+            "antigravity" => match ask_antigravity(settings).await {
+                Ok(found) => {
+                    Allowances::new(Rc::clone(db)).save(name, &found, true)?;
+                }
+                Err(error) => println!("{name}: {error}"),
+            },
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 pub async fn ask_antigravity(settings: &Settings) -> Result<Vec<Allowance>, Unreadable> {
     ask_antigravity_with_timeout(settings, TIMEOUT).await
 }
