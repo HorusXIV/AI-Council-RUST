@@ -35,6 +35,14 @@ fn copy_folder(from: &Path, to: &Path) {
     }
 }
 
+fn clear_git_environment(command: &mut Command) {
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("GIT_") {
+            command.env_remove(name);
+        }
+    }
+}
+
 fn git_output(
     folder: &Path,
     args: &[&str],
@@ -42,6 +50,7 @@ fn git_output(
     envs: &[(&str, &str)],
 ) -> std::process::Output {
     let mut command = Command::new("git");
+    clear_git_environment(&mut command);
     command
         .args(args)
         .current_dir(folder)
@@ -188,15 +197,10 @@ fn recreate_repositories(
     (source, base_commit, result_commit)
 }
 
-fn load_office(root: &Path, source: &Path, base_commit: &str, facts: &Value) {
+fn load_office(root: &Path, source: &Path, base_commit: &str) {
     let db_path = root.join("state/council.db");
     fs::create_dir_all(db_path.parent().expect("state folder")).expect("create state folder");
-    let placeholder = facts["source_placeholder"]
-        .as_str()
-        .expect("source placeholder fact");
-    let sql = fs::read_to_string(fixture().join("office.sql"))
-        .expect("read office dump")
-        .replace(placeholder, source.to_str().expect("source path"));
+    let sql = fs::read_to_string(fixture().join("office.sql")).expect("read office dump");
     let conn = Connection::open(&db_path).expect("open office database");
     conn.execute_batch(&sql).expect("load office dump");
     conn.execute(
@@ -302,10 +306,13 @@ struct CliRun {
 }
 
 fn run_cli(root: &Path, gitconfig: &Path, args: &[String]) -> CliRun {
-    let output = Command::new(BIN)
+    let mut command = Command::new(BIN);
+    clear_git_environment(&mut command);
+    let output = command
         .args(args)
         .env("AI_COUNCIL_ROOT", root)
         .env("GIT_CONFIG_GLOBAL", gitconfig)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("NO_COLOR", "1")
         .env("COLUMNS", "200")
         .stdin(Stdio::null())
@@ -399,7 +406,7 @@ fn takes_over_the_python_reference_office() {
 
     let (source, base_commit, _result_commit) =
         recreate_repositories(folder.path(), &root, &gitconfig, &facts);
-    load_office(&root, &source, &base_commit, &facts);
+    load_office(&root, &source, &base_commit);
 
     let db_path = root.join("state/council.db");
     let before = {

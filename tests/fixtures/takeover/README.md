@@ -23,9 +23,10 @@ the job's integration commit. Tests recreate the source repository and a bare cl
 committer and dates, so they reproduce the commit ids recorded in `facts.json`.
 
 `artifacts/` holds the task artifacts that existed when the office was handed over. The SQL dump
-contains the placeholder `__SOURCE_REPO__` for the machine-specific source path; tests replace it
-with their temporary repository path and point the jobs at the recreated commits before exercising
-the binary. Replacing that path changes no schema.
+contains the placeholder `__SOURCE_REPO__` for the machine-specific source path. Tests load the
+dump unchanged, then use a parameterized SQL update to point the jobs at their temporary
+repository path and recreated commits before exercising the binary. This avoids interpolating
+paths into SQL and changes no schema.
 
 `python_output/` records the Python reference CLI output for the read commands in `facts.json`.
 `facts.json` extracts the stable facts from those outputs (ids, titles, bodies, states, counts,
